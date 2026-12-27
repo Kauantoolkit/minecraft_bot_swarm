@@ -68,7 +68,8 @@ function snapshot(): BotSnapshot {
   const mfBot = domainBot.handle as MineflayerBot | null;
 
   const inventory: ItemSummary[] = [];
-  if (mfBot) {
+  // The inventory only exists after login
+  if (mfBot?.inventory) {
     for (const item of mfBot.inventory.items() as Array<{ name: string; count: number }>) {
       const existing = inventory.find(i => i.name === item.name);
       if (existing) existing.count += item.count;
@@ -90,6 +91,7 @@ function snapshot(): BotSnapshot {
     currentTaskId: tasks.currentTaskId,
     taskStatus: tasks.status,
     connected: domainBot.isOnline(),
+    timeOfDay: mfBot?.time?.timeOfDay ?? 0,
   };
 }
 
@@ -122,12 +124,9 @@ function attachRuntimeListeners(mfBot: MineflayerBot): void {
     send({ type: 'CHAT_MSG', username, message });
   });
 
-  mfBot.once('kicked', (reason: string) => {
-    send({ type: 'DISCONNECTED', reason: `kicked: ${reason}` });
-    scheduleReconnect(`kicked: ${reason}`);
-  });
-
+  // 'end' always follows 'kicked', and that is where the reconnection starts
   mfBot.once('end', (reason: string) => {
+    tasks.abandon();
     send({ type: 'DISCONNECTED', reason: `end: ${reason}` });
     scheduleReconnect(`end: ${reason}`);
   });
@@ -168,10 +167,8 @@ async function connect(): Promise<void> {
     }
   } catch (err) {
     const message = (err as Error).message;
-    if (!hasConnectedOnce) {
-      send({ type: 'ERROR', error: message });
-      return;
-    }
+    // Lets the swarm go on with the other bots while this one keeps trying
+    if (!hasConnectedOnce) send({ type: 'ERROR', error: message });
     scheduleReconnect(message);
   }
 }
@@ -181,11 +178,17 @@ function runAsyncCommand(reqId: string, fn: () => Promise<unknown>): void {
     send({ type: 'CMD_RESULT', reqId, success: false, error: 'bot offline' });
     return;
   }
-  fn()
+  tasks.runCommand(fn)
     .then(value => send({ type: 'CMD_RESULT', reqId, success: true, value }))
     .catch((e: Error) =>
       send({ type: 'CMD_RESULT', reqId, success: false, error: e.message }),
     );
+}
+
+/** For commands that set a mode and return: the mode stays on after this. */
+function runCommand(fn: () => void): void {
+  tasks.runCommand(async () => fn())
+    .catch((e: Error) => send({ type: 'LOG', level: 'warn', message: `command failed: ${e.message}` }));
 }
 
 // Periodic state push even while offline so the main thread can react.
@@ -205,7 +208,7 @@ port.on('message', (msg: MainToWorkerMsg) => {
 
     // Operator commands — fire and forget
     case 'CMD_FOLLOW':
-      adapter.follow(domainBot, msg.username);
+      runCommand(() => adapter.follow(domainBot, msg.username));
       break;
     case 'CMD_STOP':
       tasks.cancel();
@@ -215,10 +218,10 @@ port.on('message', (msg: MainToWorkerMsg) => {
       adapter.say(domainBot, msg.message);
       break;
     case 'CMD_ATTACK':
-      adapter.attack(domainBot, msg.username);
+      runCommand(() => adapter.attack(domainBot, msg.username));
       break;
     case 'CMD_PVP':
-      adapter.pvp(domainBot, msg.usernames);
+      runCommand(() => adapter.pvp(domainBot, msg.usernames));
       break;
     case 'CMD_STOP_PVP':
       adapter.stopPvp(domainBot);
@@ -227,13 +230,13 @@ port.on('message', (msg: MainToWorkerMsg) => {
       adapter.stopGuard(domainBot);
       break;
     case 'CMD_DEFEND':
-      adapter.startDefend(domainBot, msg.radius);
+      runCommand(() => adapter.startDefend(domainBot, msg.radius));
       break;
     case 'CMD_STOP_DEFEND':
       adapter.stopDefend(domainBot);
       break;
     case 'CMD_AVOID':
-      adapter.avoid(domainBot, msg.usernames, msg.radius);
+      runCommand(() => adapter.avoid(domainBot, msg.usernames, msg.radius));
       break;
     case 'CMD_STOP_AVOID':
       adapter.stopAvoid(domainBot);
@@ -245,16 +248,16 @@ port.on('message', (msg: MainToWorkerMsg) => {
       adapter.stopExplore(domainBot);
       break;
     case 'CMD_GUARD':
-      adapter.guard(domainBot, msg.x, msg.y, msg.z, msg.radius, msg.excludeUsernames);
+      runCommand(() => adapter.guard(domainBot, msg.x, msg.y, msg.z, msg.radius, msg.excludeUsernames));
       break;
     case 'CMD_BODYGUARD':
-      adapter.bodyguard(domainBot, msg.protectedUsername, msg.radius, msg.swarmUsernames);
+      runCommand(() => adapter.bodyguard(domainBot, msg.protectedUsername, msg.radius, msg.swarmUsernames));
       break;
     case 'CMD_FARM':
-      adapter.farm(domainBot, msg.centerX, msg.centerZ, msg.radius).catch(() => {});
+      runCommand(() => { adapter.farm(domainBot, msg.centerX, msg.centerZ, msg.radius).catch(() => {}); });
       break;
     case 'CMD_EXPLORE':
-      adapter.explore(domainBot, msg.direction).catch(() => {});
+      runCommand(() => { adapter.explore(domainBot, msg.direction).catch(() => {}); });
       break;
 
     // Operator commands — async
@@ -322,10 +325,17 @@ port.on('message', (msg: MainToWorkerMsg) => {
         });
         break;
       }
+      // The main thread decided on an old snapshot; it will see 'running' in the next one
+      if (tasks.isBusy) break;
       tasks
         .run(msg.descriptor)
-        .then(() => send({ type: 'TASK_COMPLETE', taskId: msg.descriptor.id }))
+        .then(() => {
+          // The next decision needs what the bot carries now, not a second ago
+          send({ type: 'STATE_UPDATE', snapshot: snapshot() });
+          send({ type: 'TASK_COMPLETE', taskId: msg.descriptor.id });
+        })
         .catch(err => {
+          send({ type: 'STATE_UPDATE', snapshot: snapshot() });
           if ((err as Error).message !== 'cancelled') {
             send({
               type: 'TASK_FAILED',
@@ -366,9 +376,8 @@ process.on('uncaughtException', err => {
 
 process.on('unhandledRejection', reason => {
   const message = reason instanceof Error ? reason.message : String(reason);
-  origError(`[BotWorker] unhandledRejection: ${message}`);
-  send({ type: 'ERROR', error: message });
-  process.exit(1);
+  // One failed action is no reason to take the bot down
+  send({ type: 'LOG', level: 'warn', message: `unhandled rejection: ${message}` });
 });
 
 void connect();

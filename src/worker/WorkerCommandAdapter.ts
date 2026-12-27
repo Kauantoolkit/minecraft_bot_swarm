@@ -35,7 +35,8 @@ import type {
  *   'disconnected'   (botId: string, reason: string)
  */
 export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
-  private static readonly CMD_TIMEOUT_MS = 30_000;
+  private static readonly CMD_TIMEOUT_MS = 5 * 60_000;
+  private static readonly RESTART_DELAY_MS = 5_000;
   private readonly workers   = new Map<string, Worker>();
   private readonly snapshots = new Map<string, BotSnapshot>();
   private reqCounter = 0;
@@ -102,7 +103,13 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
         domainBot.setState(BotState.DISCONNECTED);
         this.rejectPendingForBot(domainBot.id, `worker exited with code ${code}`);
         this.emit('disconnected', domainBot.id, `worker exited with code ${code}`);
-        if (code !== 0) settle(() => reject(new Error(`Worker exited with code ${code}`)));
+        if (code === 0) return; // stopped on purpose
+        settle(() => reject(new Error(`Worker exited with code ${code}`)));
+        setTimeout(() => {
+          console.log(`[WorkerAdapter] Restarting ${domainBot.username}`);
+          this.spawn(domainBot, options).catch(err =>
+            console.error(`[WorkerAdapter] Restart of ${domainBot.username} failed: ${err.message}`));
+        }, WorkerCommandAdapter.RESTART_DELAY_MS);
       });
     });
   }
@@ -193,6 +200,11 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
   // ── Internal send helpers ─────────────────────────────────────────────────
 
   private send(botId: string, msg: MainToWorkerMsg): void {
+    // The operator takes over: autonomous work has to let go of the bot first
+    if (msg.type.startsWith('CMD_') && msg.type !== 'CMD_SAY') {
+      this.emit('cmd_override', botId);
+      this.cancelTask(botId);
+    }
     this.workers.get(botId)?.postMessage(msg);
   }
 

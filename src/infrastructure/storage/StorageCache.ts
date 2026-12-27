@@ -49,6 +49,11 @@ export class StorageCache {
     return false;
   }
 
+  removeAt(pos: { x: number; y: number; z: number }): void {
+    this.entries = this.entries.filter(e => e.x !== pos.x || e.y !== pos.y || e.z !== pos.z);
+    this.save();
+  }
+
   // ─── Lookup ────────────────────────────────────────────────────────────────
 
   getByLabel(label: string): Vec3 | null {

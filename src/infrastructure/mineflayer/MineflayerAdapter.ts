@@ -9,7 +9,7 @@ import { SwarmIntel } from '../../application/SwarmIntel';
 import { PlayerRelationshipStore } from '../../domain/value-objects/PlayerRelationship';
 import { BotMeta, MetaStore } from './BotMeta';
 import { ts } from './utils';
-import { installPhysicsPatches, createMovements } from './physics/PhysicsPatch';
+import { installPhysicsPatches, createMovements, fixVelocityPackets } from './physics/PhysicsPatch';
 import { MovementBehavior } from './behaviors/MovementBehavior';
 import { CombatBehavior } from './behaviors/CombatBehavior';
 import { GuardBehavior } from './behaviors/GuardBehavior';
@@ -22,20 +22,10 @@ import { MiningBehavior, DepositFn } from './behaviors/MiningBehavior';
 import { BuildBehavior } from './behaviors/BuildBehavior';
 import { StorageBehavior } from './behaviors/StorageBehavior';
 import { CraftingBehavior } from './behaviors/CraftingBehavior';
+import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
+import { runtimeOf } from './behaviors/navigation';
 import { Vec3 } from 'vec3';
 import type { IBotAdapter } from './IBotAdapter';
-
-const HOSTILE_MOBS = new Set([
-  'zombie', 'skeleton', 'creeper', 'spider', 'cave_spider', 'enderman',
-  'witch', 'pillager', 'vindicator', 'ravager', 'phantom', 'drowned',
-  'husk', 'stray', 'wither_skeleton', 'blaze', 'ghast', 'magma_cube',
-  'slime', 'silverfish', 'endermite', 'guardian', 'elder_guardian',
-  'shulker', 'vex', 'evoker', 'zombie_villager', 'piglin_brute',
-  'zoglin', 'hoglin', 'warden',
-]);
-
-const AERIAL_MOBS = new Set(['phantom', 'ghast', 'blaze', 'bat', 'bee', 'vex']);
-const CREEPER_FLEE_RADIUS = 5;
 
 export class MineflayerAdapter implements IBotAdapter {
   private readonly metaStore = new MetaStore();
@@ -51,6 +41,9 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly buildBehavior     = new BuildBehavior();
   private readonly storageBehavior   = new StorageBehavior();
   private readonly craftingBehavior  = new CraftingBehavior();
+  private readonly survivalBehavior  = new SurvivalBehavior(
+    this.miningBehavior, this.craftingBehavior, this.inventoryBehavior,
+  );
 
   private getMeta(bot: Bot): BotMeta {
     return this.metaStore.get(bot);
@@ -77,6 +70,7 @@ export class MineflayerAdapter implements IBotAdapter {
         hideErrors: false,
       });
 
+      fixVelocityPackets(mfBot);
       mfBot.loadPlugin(pathfinder);
       domainBot.attachHandle(mfBot);
 
@@ -94,23 +88,22 @@ export class MineflayerAdapter implements IBotAdapter {
         // Configurações de Pathfinder e Physics
         mfBot.physicsEnabled = true;
         mfBot.pathfinder.tickTimeout = 100;
-        (mfBot.pathfinder as any).searchRadius = 64;
+        // It limits the cost of a path, not its length, and crossing a river costs a lot
+        (mfBot.pathfinder as any).searchRadius = 300;
         
         mfBot.clearControlStates();
-        mfBot.pathfinder.stop();
+        mfBot.pathfinder.setGoal(null);
         mfBot.pathfinder.setMovements(createMovements(mfBot));
-        
-        installPhysicsPatches(domainBot);
+        this.defendBehavior.start(domainBot, 12);
 
-        // Auto-defend e listener de interrupção
-        this.defendBehavior.start(domainBot, 16);
-
-        mfBot.on('path_update', () => {
-          const meta = this.getMeta(domainBot);
-          if (meta && meta.activeMode === 'defending') { 
-            meta.isInterrupted = true;
-          }
-        });
+        // 'spawn' also fires on every respawn; these are once per connection
+        if (!resolved) {
+          installPhysicsPatches(domainBot);
+          mfBot.on('path_update', () => {
+            const meta = this.getMeta(domainBot);
+            if (meta.activeMode === 'defending') meta.isInterrupted = true;
+          });
+        }
 
         domainBot.setState(BotState.CONNECTED);
         if (!resolved) {
@@ -135,17 +128,21 @@ export class MineflayerAdapter implements IBotAdapter {
         if (!resolved) { resolved = true; reject(err); }
       });
 
-      mfBot.once('kicked', (reason: string) => {
+      mfBot.once('kicked', (reason: unknown) => {
         domainBot.setState(BotState.DISCONNECTED);
-        console.warn(`[MineflayerAdapter] ${domainBot.username} kicked: ${reason}`);
+        console.warn(`[MineflayerAdapter] ${domainBot.username} kicked: ${JSON.stringify(reason)}`);
       });
 
+      const eatIfNeeded = async (): Promise<void> => {
+        // Regenerating needs a nearly full food bar, so a hurt bot eats earlier
+        const shouldEat = mfBot.food <= 14 || (mfBot.health < 14 && mfBot.food < 18);
+        if (mfBot.health > 0 && shouldEat) await this.eat(domainBot).catch(() => {});
+      };
+      runtimeOf(mfBot).eatIfNeeded = eatIfNeeded;
       mfBot.on('health', () => {
-        const health = mfBot.health;
-        if (health < 10) {
-          console.warn(`[${ts()}] ${domainBot.username}: Low health (${health}) → attempting eat`);
-          this.eat(domainBot).catch(() => {});
-        }
+        // For when no task is running; tasks eat between their own steps
+        const busy = runtimeOf(mfBot).inCombat || mfBot.targetDigBlock || mfBot.pathfinder.isMoving();
+        if (!busy) void eatIfNeeded();
       });
 
       mfBot.once('end', (reason: string) => {
@@ -181,7 +178,8 @@ export class MineflayerAdapter implements IBotAdapter {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
     mfBot.physicsEnabled = true;
-    mfBot.pathfinder.stop();
+    // Not stop(): it is deferred and would cancel the goal set right after this
+    mfBot.pathfinder.setGoal(null);
     mfBot.clearControlStates();
     domainBot.setState(BotState.CONNECTED);
     this.getMeta(domainBot).activeMode = 'idle';
@@ -285,62 +283,39 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.craftingBehavior.craft(domainBot, itemName, count);
   }
 
-  async placeChest(domainBot: Bot, x: number, y: number, z: number): Promise<Vec3 | null> {
-    const mfBot = domainBot.handle as MineflayerBot | null;
-    if (!mfBot) return null;
-
-    const chestItem = mfBot.inventory.items().find((i: { name: string }) => i.name === 'chest');
-    if (!chestItem) throw new Error('No chest in inventory');
-
-    const { createDryMovements } = await import('./physics/PhysicsPatch');
-    const { goals } = await import('mineflayer-pathfinder');
-    mfBot.pathfinder.setMovements(createDryMovements(mfBot));
-    
-    await new Promise<void>(res => {
-      mfBot.pathfinder.setGoal(new goals.GoalNear(x, y, z, 3));
-      mfBot.once('goal_reached', res);
-      setTimeout(res, 15_000);
-    });
-
-    const targetPos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
-    const belowTarget = mfBot.blockAt(targetPos.offset(0, -1, 0));
-    if (!belowTarget) throw new Error(`No block below (${x},${y},${z})`);
-
-    await mfBot.equip(chestItem as any, 'hand');
-    await mfBot.lookAt(targetPos, true);
-    await mfBot.placeBlock(belowTarget, new Vec3(0, 1, 0));
-
-    return targetPos;
+  placeChest(domainBot: Bot, x: number, y: number, z: number): Promise<Vec3> {
+    return this.survivalBehavior.placeChestAt(domainBot, x, y, z);
   }
 
   scanNearbyChests(domainBot: Bot, x: number, y: number, z: number, radius: number): Promise<Array<{ x: number; y: number; z: number }>> {
     return this.storageBehavior.scanNearbyChests(domainBot, x, y, z, radius);
   }
 
-  private async autoEquipToolFor(mfBot: MineflayerBot, block: any, mcData: any): Promise<void> {
-    if (!block) return;
-    const TOOL_PRIORITY: Record<string, string[]> = {
-      pickaxe: ['netherite_pickaxe','diamond_pickaxe','iron_pickaxe','stone_pickaxe','wooden_pickaxe','golden_pickaxe'],
-      axe:     ['netherite_axe','diamond_axe','iron_axe','stone_axe','wooden_axe','golden_axe'],
-      shovel:  ['netherite_shovel','diamond_shovel','iron_shovel','stone_shovel','wooden_shovel','golden_shovel'],
-      hoe:     ['netherite_hoe','diamond_hoe','iron_hoe','stone_hoe','wooden_hoe','golden_hoe'],
-      sword:   ['netherite_sword','diamond_sword','iron_sword','stone_sword','wooden_sword','golden_sword'],
-    };
+  // ── Survival ──────────────────────────────────────────────────────────────
 
-    const blockDef = mcData.blocks[block.type];
-    if (!blockDef?.harvestTools) return;
-    const validToolIds = new Set(Object.keys(blockDef.harvestTools).map(Number));
+  gearUp(domainBot: Bot): Promise<void> {
+    return this.survivalBehavior.gearUp(domainBot);
+  }
 
-    for (const tools of Object.values(TOOL_PRIORITY)) {
-      for (const toolName of tools) {
-        const toolDef = mcData.itemsByName[toolName];
-        if (!toolDef || !validToolIds.has(toolDef.id)) continue;
-        const item = mfBot.inventory.items().find(i => i.type === toolDef.id);
-        if (item) {
-          await mfBot.equip(item as any, 'hand');
-          return;
-        }
-      }
-    }
+  withdrawFood(domainBot: Bot, chestPos: Vec3, count: number): Promise<number> {
+    return this.storageBehavior.withdrawFood(domainBot, chestPos, count);
+  }
+
+  hunt(domainBot: Bot, count: number, grounds: Vec3): Promise<void> {
+    return this.survivalBehavior.hunt(domainBot, count, grounds);
+  }
+
+  shelterUntilDay(domainBot: Bot): Promise<void> {
+    return this.survivalBehavior.shelterUntilDay(domainBot);
+  }
+
+  wander(domainBot: Bot, home: Vec3, radius: number): Promise<void> {
+    return this.survivalBehavior.wander(domainBot, home, radius);
+  }
+
+  /** Makes the routine that is running give up at its next step. */
+  setCancelled(domainBot: Bot, cancelled: boolean): void {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (mfBot) runtimeOf(mfBot).cancelled = cancelled;
   }
 }

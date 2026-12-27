@@ -43,7 +43,8 @@ export class BotManager {
       }
     }
 
-    console.log(`[BotManager] Swarm ready — ${this.repository.count()} bots online`);
+    const online = this.repository.findAll().filter(b => b.isOnline()).length;
+    console.log(`[BotManager] Swarm ready — ${online}/${this.repository.count()} bots online`);
   }
 
   async spawnMore(count: number): Promise<void> {

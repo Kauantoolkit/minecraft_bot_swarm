@@ -6,12 +6,16 @@ import {
   GlobalState, BotRecord, ColonyPhase,
   createGlobalState, applySnapshot,
 } from './GlobalState';
-import { assignRoles, mineTargetForPhase, isInventoryFull } from './RoleSystem';
-import type { BotSnapshot, TaskDescriptor } from '../ipc/messages';
+import { assignRoles, mineTargetForPhase } from './RoleSystem';
+import { countFood, countWhere, FOOD_RESERVE, hasStoneGear, surplusOf } from '../domain/value-objects/CarryPolicy';
+import { isNight } from '../domain/value-objects/DayCycle';
+import type { BotSnapshot, SerializedVec3, TaskDescriptor } from '../ipc/messages';
 
 const TICK_MS    = 2_000;  // how often the Orchestrator wakes up
-const MAX_FAILS  = 3;      // pause autonomous assignment for a bot after N consecutive failures
-const FAIL_COOLDOWN_MS = 30_000;
+const MAX_FAILS  = 3;      // look for resources elsewhere after N consecutive failures
+const MIN_FOOD   = 3;
+const DEPOSIT_THRESHOLD = 12;
+const FOOD_TO_SHARE = 5;
 
 /**
  * Central brain — runs in the main thread on a fixed tick interval.
@@ -33,6 +37,15 @@ export class Orchestrator {
 
   /** Bots whose autonomous assignment is suspended (manual override active). */
   private readonly paused = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** Where somebody last hunted with success. */
+  private huntingGrounds: SerializedVec3 | null = null;
+
+  /** Last task given to each bot. */
+  private readonly activeTasks = new Map<string, TaskDescriptor>();
+  /** Chests that are full or that nobody manages to get to. */
+  private readonly unusableChests = new Set<string>();
+  private readonly chestMisses = new Map<string, number>();
 
   constructor(
     private readonly adapter: WorkerCommandAdapter,
@@ -58,12 +71,17 @@ export class Orchestrator {
     adapter.on('task_complete', (botId: string, _taskId: string) => {
       const rec = this.state.bots.get(botId);
       if (rec) { rec.taskStatus = 'idle'; rec.failCount = 0; }
+      this.reviewHunt(botId, true);
+      const task = this.activeTasks.get(botId);
+      if (task?.type === 'deposit') this.chestMisses.delete(this.positionKey(task.params.chestPos));
     });
 
     adapter.on('task_failed', (botId: string, _taskId: string, error: string) => {
       console.warn(`[Orchestrator] ${botId} failed: ${error}`);
       const rec = this.state.bots.get(botId);
       if (rec) { rec.taskStatus = 'idle'; rec.failCount++; }
+      this.reviewChest(botId, error);
+      if (error === 'No animals nearby') this.reviewHunt(botId, false);
     });
 
     // When a bot disconnects, mark it idle and pause autonomous assignment
@@ -160,22 +178,21 @@ export class Orchestrator {
     for (const bot of onlineBots) {
       const rec = this.state.bots.get(bot.id);
       if (!rec) continue;
-      if (rec.taskStatus === 'running') continue;
       if (this.paused.has(bot.id)) continue;
-      if (rec.failCount >= MAX_FAILS) {
-        // Cool down bots that are failing in loops (e.g. no resources nearby).
-        rec.failCount = 0;
-        this.pauseBot(bot.id, FAIL_COOLDOWN_MS);
-        this.adapter.assignTask(bot.id, { id: this.nextId(), type: 'idle', params: { durationMs: 15_000 } });
+      if (rec.taskStatus === 'running') {
+        // Whatever a bot is doing at dusk, shelter comes first
+        if (isNight(rec.timeOfDay) && this.activeTasks.get(bot.id)?.type !== 'shelter') {
+          this.adapter.cancelTask(bot.id);
+        }
         continue;
       }
 
       const task = this.selectTask(rec);
-      if (task) {
-        rec.taskStatus = 'running';
-        rec.lastTaskAt = Date.now();
-        this.adapter.assignTask(bot.id, task);
-      }
+      rec.taskStatus = 'running';
+      rec.lastTaskAt = Date.now();
+      this.activeTasks.set(bot.id, task);
+      console.log(`[Orchestrator] ${bot.username} → ${task.type}`);
+      this.adapter.assignTask(bot.id, task);
     }
   }
 
@@ -185,16 +202,31 @@ export class Orchestrator {
 
   /**
    * Resolve the best chest position for a bot.
-   * Prefers the nearest registered chest to the bot's current position.
-   * Falls back to the manually set storagePos if no chests are registered.
+   * It is the nearest registered chest that still has room.
    */
-  private resolveChest(rec: BotRecord): import('../ipc/messages').SerializedVec3 | null {
-    if (rec.position) {
-      const botVec = new Vec3(rec.position.x, rec.position.y, rec.position.z);
-      const nearest = this.storage.getNearest(botVec);
-      if (nearest) return { x: nearest.pos.x, y: nearest.pos.y, z: nearest.pos.z };
+  private resolveChest(rec: BotRecord): SerializedVec3 | null {
+    const from = rec.position ? new Vec3(rec.position.x, rec.position.y, rec.position.z) : new Vec3(0, 64, 0);
+    const available = this.storage.list()
+      .map(entry => entry.pos)
+      .filter(pos => !this.unusableChests.has(this.positionKey(pos)))
+      .sort((a, b) => a.distanceTo(from) - b.distanceTo(from));
+    const nearest = available[0];
+    return nearest ? { x: nearest.x, y: nearest.y, z: nearest.z } : null;
+  }
+
+  /** Learns from failed deliveries which chests are full and which no longer exist. */
+  private reviewChest(botId: string, error: string): void {
+    const task = this.activeTasks.get(botId);
+    if (task?.type !== 'deposit') return;
+    const { chestPos } = task.params;
+    const key = this.positionKey(chestPos);
+    if (error.includes('not a chest')) this.storage.removeAt(chestPos);
+    if (error.includes('chest full')) this.unusableChests.add(key);
+    if (error.includes('could not reach')) {
+      const misses = (this.chestMisses.get(key) ?? 0) + 1;
+      this.chestMisses.set(key, misses);
+      if (misses >= MAX_FAILS) this.unusableChests.add(key);
     }
-    return this.state.storagePos;
   }
 
   private ensureBasePos(): void {
@@ -213,9 +245,13 @@ export class Orchestrator {
     };
   }
 
-  private hasDepositableItems(rec: BotRecord): boolean {
-    const keepPattern = /(pickaxe|axe|shovel|hoe|sword|helmet|chestplate|leggings|boots|shield|bow|crossbow|fishing_rod|shears)$/;
-    return rec.inventory.some(i => i.count > 0 && !keepPattern.test(i.name));
+  private hasMuchToDeposit(rec: BotRecord): boolean {
+    const surplus = surplusOf(rec.inventory);
+    return countFood(surplus) >= FOOD_TO_SHARE || countWhere(surplus, () => true) >= DEPOSIT_THRESHOLD;
+  }
+
+  private positionKey(pos: SerializedVec3): string {
+    return `${pos.x},${pos.y},${pos.z}`;
   }
 
   private isDesignatedStorageBuilder(rec: BotRecord): boolean {
@@ -229,89 +265,76 @@ export class Orchestrator {
     return candidates[0]?.botId === rec.botId;
   }
 
-  private selectTask(rec: BotRecord): TaskDescriptor | null {
-    const { phase } = this.state;
-    const chestPos = this.resolveChest(rec);
-    const hasAnyStorage = this.storage.list().length > 0;
+  /**
+   * Each bot looks after itself first (night, tools, food) and only then works
+   * for the colony. That way nobody stands still waiting for somebody else.
+   */
+  private selectTask(rec: BotRecord): TaskDescriptor {
+    const id = this.nextId();
+    const home = this.state.basePos ?? this.toBlockPos(rec.position ?? { x: 0, y: 64, z: 0 });
 
-    switch (rec.role) {
-      case 'miner': {
-        if (!hasAnyStorage) {
-          if (!this.isDesignatedStorageBuilder(rec)) return this.idle(8_000);
-          const base = this.state.basePos ?? this.toBlockPos(rec.position ?? { x: 0, y: 64, z: 0 });
-          return {
-            id: this.nextId(),
-            type: 'build_storage',
-            params: { storageLabel: 'base_0', centerX: base.x + 2, centerY: base.y, centerZ: base.z, chestCount: 1 },
-          };
-        }
-
-        if (isInventoryFull(rec) && chestPos) {
-          return { id: this.nextId(), type: 'deposit', params: { chestPos } };
-        }
-
-        if (phase === 'bootstrap') {
-          if (rec.failCount >= 2) return { id: this.nextId(), type: 'explore', params: { direction: 'auto' } };
-          // Correção: blockName 'any_log' para evitar travamentos por madeira específica
-          return { id: this.nextId(), type: 'collect_wood', params: { count: 16, chestPos: chestPos ?? undefined } };
-        }
-
-        const blockName = mineTargetForPhase(phase);
-        return { id: this.nextId(), type: 'mine', params: { blockName, count: 32, chestPos: chestPos ?? undefined } };
-      }
-
-      case 'hauler':
-        if (chestPos && this.hasDepositableItems(rec)) {
-          return { id: this.nextId(), type: 'deposit', params: { chestPos } };
-        }
-        return this.idle(8_000);
-
-      case 'farmer':
-        return {
-          id: this.nextId(),
-          type: 'farm',
-          params: {
-            centerX: this.state.basePos?.x ?? rec.position?.x ?? 0,
-            centerZ: this.state.basePos?.z ?? rec.position?.z ?? 0,
-            radius: 16,
-          },
-        };
-
-      case 'soldier':
-        return {
-          id: this.nextId(),
-          type: 'guard',
-          params: {
-            x: this.state.basePos?.x ?? rec.position?.x ?? 0,
-            y: this.state.basePos?.y ?? rec.position?.y ?? 64,
-            z: this.state.basePos?.z ?? rec.position?.z ?? 0,
-            radius: 24,
-          },
-        };
-
-      case 'builder': {
-        if (!hasAnyStorage) {
-          if (!this.isDesignatedStorageBuilder(rec)) return this.idle(8_000);
-          const base = this.state.basePos ?? this.toBlockPos(rec.position ?? { x: 0, y: 64, z: 0 });
-          return {
-            id: this.nextId(),
-            type: 'build_storage',
-            params: { storageLabel: 'base', centerX: base.x + 3, centerY: base.y, centerZ: base.z, chestCount: 4 },
-          };
-        }
-        if (isInventoryFull(rec) && chestPos) {
-          return { id: this.nextId(), type: 'deposit', params: { chestPos } };
-        }
-        // Correção: Builder também utiliza 'any_log' para coletar suprimentos
-        return { id: this.nextId(), type: 'collect_wood', params: { count: 16, chestPos: chestPos ?? undefined } };
-      }
-
-      default:
-        return this.idle(10_000);
+    if (isNight(rec.timeOfDay)) return { id, type: 'shelter', params: {} };
+    if (rec.failCount >= MAX_FAILS) {
+      // Whatever it is trying does not work here: go somewhere else and try again
+      rec.failCount = 0;
+      return { id, type: 'wander', params: { home, radius: 48 } };
     }
+    if (!hasStoneGear(rec.inventory)) return { id, type: 'gear', params: {} };
+
+    const chestPos = this.resolveChest(rec);
+    if (!chestPos && this.isDesignatedStorageBuilder(rec)) {
+      return {
+        id,
+        type: 'build_storage',
+        params: { storageLabel: 'base', centerX: home.x, centerY: home.y, centerZ: home.z, chestCount: 1 },
+      };
+    }
+    if (countFood(rec.inventory) < MIN_FOOD) {
+      // Bots that find no animals live off what the others brought home
+      const larder = rec.failCount > 0 && chestPos ? chestPos : undefined;
+      return this.huntTask(id, home, larder);
+    }
+    if (chestPos && this.hasMuchToDeposit(rec)) return { id, type: 'deposit', params: { chestPos } };
+
+    return this.colonyWork(rec, id, home);
   }
 
-  private idle(ms: number): TaskDescriptor {
-    return { id: this.nextId(), type: 'idle', params: { durationMs: ms } };
+  /** Whoever finds animals hunts for the others too; the extra goes to the chest. */
+  private huntTask(id: string, home: SerializedVec3, larder?: SerializedVec3): TaskDescriptor {
+    return {
+      id,
+      type: 'hunt',
+      params: { count: FOOD_RESERVE + FOOD_TO_SHARE, grounds: this.huntingGrounds ?? home, chestPos: larder },
+    };
+  }
+
+  /** Keeps track of where the animals are, so everybody goes there. */
+  private reviewHunt(botId: string, succeeded: boolean): void {
+    const position = this.state.bots.get(botId)?.position;
+    if (this.activeTasks.get(botId)?.type !== 'hunt' || !position) return;
+    if (succeeded) this.huntingGrounds = this.toBlockPos(position);
+    else this.huntingGrounds = null;
+  }
+
+  private colonyWork(rec: BotRecord, id: string, home: SerializedVec3): TaskDescriptor {
+    switch (rec.role) {
+      case 'farmer':
+        return this.huntTask(id, home);
+      case 'soldier':
+        // Self-defense is always on, so walking around the base keeps it clear of mobs
+        return { id, type: 'wander', params: { home, radius: 16 } };
+      case 'hauler':
+        return { id, type: 'mine', params: { blockName: 'stone', count: 16 } };
+      case 'builder':
+        return { id, type: 'collect_wood', params: { count: 16 } };
+      default: {
+        if (this.state.phase !== 'bootstrap') {
+          return { id, type: 'mine', params: { blockName: mineTargetForPhase(this.state.phase), count: 16 } };
+        }
+        return this.taskCounter % 2 === 0
+          ? { id, type: 'collect_wood', params: { count: 16 } }
+          : { id, type: 'mine', params: { blockName: 'stone', count: 16 } };
+      }
+    }
   }
 }
