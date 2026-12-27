@@ -2,4 +2,10 @@
 /.env
 /0567ab07-6f3f-45e1-acf0-3aa459e4a2fd
 /node_modules
+/dist
 /proxies.txt
+
+# Written while running; they describe one specific world
+/storages.json
+/relationships.json
+/groups.json
