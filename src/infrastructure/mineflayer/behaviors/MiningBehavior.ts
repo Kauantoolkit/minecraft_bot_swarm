@@ -6,6 +6,8 @@ import { BotState } from '../../../domain/value-objects/BotState';
 import { QuarryQueue } from '../../mining/QuarryQueue';
 import { createMovements, createScaffoldMovements } from '../physics/PhysicsPatch';
 import { isInventoryFull } from './StorageBehavior';
+import { collectDrops } from './drops';
+import { goTo, throwIfCancelled, waitForPeace } from './navigation';
 
 /** Called by mining loops when the inventory is full. Implementations deposit to a chest. */
 export type DepositFn = (bot: Bot) => Promise<void>;
@@ -37,6 +39,19 @@ async function escapeWaterIfNeeded(mfBot: MineflayerBot, username: string): Prom
  * Checks whether the block itself or the block directly above it is water/waterlogged.
  */
 const WATER_NAMES = new Set(['water', 'flowing_water']);
+
+/**
+ * findBlock first tests the filter against bare block types, with no position,
+ * to skip chunk sections. Position checks only make sense in the second round.
+ */
+function matchesAt(b: { type: number; position: Vec3 | null }, typeId: number, accepts: (pos: Vec3) => boolean): boolean {
+  return b.type === typeId && (!b.position || accepts(b.position));
+}
+
+function touchesLava(mfBot: MineflayerBot, pos: Vec3): boolean {
+  return [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+    .some(([x, y, z]) => mfBot.blockAt(pos.offset(x, y, z))?.name === 'lava');
+}
 
 function isBlockUnderwater(mfBot: MineflayerBot, pos: Vec3 | null): boolean {
   if (!pos) return false;
@@ -79,16 +94,9 @@ function isBlockAccessible(mfBot: MineflayerBot, pos: Vec3 | null): boolean {
   return false;
 }
 
-// Tool preference order per harvest type — highest tier first
-const TOOL_PRIORITY: Record<string, string[]> = {
-  pickaxe: ['netherite_pickaxe','diamond_pickaxe','iron_pickaxe','stone_pickaxe','wooden_pickaxe','golden_pickaxe'],
-  axe:     ['netherite_axe','diamond_axe','iron_axe','stone_axe','wooden_axe','golden_axe'],
-  shovel:  ['netherite_shovel','diamond_shovel','iron_shovel','stone_shovel','wooden_shovel','golden_shovel'],
-  hoe:     ['netherite_hoe','diamond_hoe','iron_hoe','stone_hoe','wooden_hoe','golden_hoe'],
-  sword:   ['netherite_sword','diamond_sword','iron_sword','stone_sword','wooden_sword','golden_sword'],
-};
-
 const MISSING_BLOCK_LOG_COOLDOWN_MS = 15_000;
+/** After this many unreachable targets it is better to try somewhere else. */
+const MAX_FAILED_TARGETS = 6;
 
 export class MiningBehavior {
   private readonly lastMissingBlockLog = new Map<string, number>();
@@ -108,27 +116,11 @@ export class MiningBehavior {
   private async autoEquipToolFor(
     mfBot: MineflayerBot,
     block: ReturnType<MineflayerBot['blockAt']>,
-    mcData: unknown,
   ): Promise<void> {
     if (!block) return;
-    const md = mcData as Record<string, unknown>;
-
-    const blockDef = (md['blocks'] as Record<number, { harvestTools?: Record<string, boolean> }>)[block.type];
-    if (!blockDef?.harvestTools) return;
-
-    const validToolIds = new Set(Object.keys(blockDef.harvestTools).map(Number));
-
-    for (const tools of Object.values(TOOL_PRIORITY)) {
-      for (const toolName of tools) {
-        const toolDef = (md['itemsByName'] as Record<string, { id: number }>)[toolName];
-        if (!toolDef || !validToolIds.has(toolDef.id)) continue;
-        const item = (mfBot.inventory.items() as Array<{ type: number }>).find(i => i.type === toolDef.id);
-        if (item) {
-          await mfBot.equip(item as Parameters<MineflayerBot['equip']>[0], 'hand');
-          return;
-        }
-      }
-    }
+    // Compares digging times, so it also picks the axe for wood, which can be dug by hand
+    const tool = mfBot.pathfinder.bestHarvestTool(block);
+    if (tool) await mfBot.equip(tool, 'hand');
   }
 
   /**
@@ -146,20 +138,7 @@ export class MiningBehavior {
       `[Mining] ${username}: indo até bloco "${expectedName}" em (${pos.x}, ${pos.y}, ${pos.z})`,
     );
 
-    let goalReached = false;
-    await new Promise<void>((res) => {
-      const onReach = () => {
-        goalReached = true;
-        clearTimeout(timer);
-        res();
-      };
-      const timer = setTimeout(() => {
-        mfBot.off('goal_reached', onReach);
-        res();
-      }, 8000);
-      mfBot.pathfinder.setGoal(new goals.GoalGetToBlock(pos.x, pos.y, pos.z));
-      mfBot.once('goal_reached', onReach);
-    });
+    const goalReached = await goTo(mfBot, new goals.GoalGetToBlock(pos.x, pos.y, pos.z), 20_000);
 
     const block = mfBot.blockAt(pos);
     if (!block || block.name !== expectedName) {
@@ -176,7 +155,7 @@ export class MiningBehavior {
       return false;
     }
 
-    await this.autoEquipToolFor(mfBot, block, mcData);
+    await this.autoEquipToolFor(mfBot, block);
 
     if (!mfBot.canDigBlock(block)) {
       console.warn(
@@ -185,7 +164,6 @@ export class MiningBehavior {
       return false;
     }
 
-    mfBot.pathfinder.stop();
     mfBot.clearControlStates();
 
     try {
@@ -193,23 +171,23 @@ export class MiningBehavior {
         `[Mining] ${username}: tentando quebrar "${expectedName}" em (${pos.x}, ${pos.y}, ${pos.z})`,
       );
       await mfBot.dig(block, true);
-      // Brief pause so the dropped item spawns and the bot can pick it up
-      await new Promise(r => setTimeout(r, 400));
+      await collectDrops(mfBot, pos);
       return true;
     } catch {
+      await waitForPeace(mfBot);
       await new Promise(r => setTimeout(r, 300));
       const retry = mfBot.blockAt(pos);
       if (!retry || retry.name !== expectedName || !mfBot.canDigBlock(retry)) return false;
-      mfBot.pathfinder.stop();
       mfBot.clearControlStates();
       try {
         console.log(
           `[Mining] ${username}: retry quebrar "${expectedName}" em (${pos.x}, ${pos.y}, ${pos.z})`,
         );
         await mfBot.dig(retry, true);
-        await new Promise(r => setTimeout(r, 400));
+        await collectDrops(mfBot, pos);
         return true;
       } catch {
+        throwIfCancelled(mfBot);
         console.warn(
           `[Mining] ${username}: falha ao quebrar "${expectedName}" em (${pos.x}, ${pos.y}, ${pos.z})`,
         );
@@ -238,8 +216,11 @@ export class MiningBehavior {
     mfBot.pathfinder.setMovements(movementsFn(mfBot));
 
     let collected = 0;
+    // Always taking the nearest stone would dig a shaft that is slow to climb out of
+    let lowest = -Infinity;
     const failedPositions = new Set<string>();
-    while (collected < count) {
+    while (collected < count && failedPositions.size < MAX_FAILED_TARGETS) {
+      throwIfCancelled(mfBot);
       if (onFull && isInventoryFull(mfBot)) {
         console.log(`[Mining] ${domainBot.username}: inventory full — depositing`);
         await onFull(domainBot);
@@ -247,10 +228,12 @@ export class MiningBehavior {
       }
 
       const block = mfBot.findBlock({
-        matching: b => b.type === blockType.id
-          && !failedPositions.has(`${b.position.x},${b.position.y},${b.position.z}`)
-          && !isBlockUnderwater(mfBot, b.position),
-        maxDistance: 128,
+        matching: b => matchesAt(b, blockType.id, pos =>
+          pos.y >= lowest
+          && !failedPositions.has(`${pos.x},${pos.y},${pos.z}`)
+          && !isBlockUnderwater(mfBot, pos)
+          && !touchesLava(mfBot, pos)),
+        maxDistance: 64,
       });
       if (!block) {
         const pos = mfBot.entity?.position;
@@ -263,6 +246,7 @@ export class MiningBehavior {
         );
         break;
       }
+      if (blockName === 'stone' && lowest === -Infinity) lowest = block.position.y - 2;
       const mined = await this.safeDig(mfBot, domainBot.username, block.position, blockName, mcData);
       if (mined) {
         collected++;
@@ -344,9 +328,9 @@ export class MiningBehavior {
       if (collected >= count) break;
 
       const block = mfBot.findBlock({
-        matching: b => b.type === blockType.id
-          && !isBlockUnderwater(mfBot, b.position),
-        maxDistance: 128,
+        matching: b => matchesAt(b, blockType.id, pos =>
+          !isBlockUnderwater(mfBot, pos) && !touchesLava(mfBot, pos)),
+        maxDistance: 64,
       });
       if (!block) {
         this.logMissingTarget(domainBot.username, blockName, 'vein mode');

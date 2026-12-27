@@ -7,238 +7,176 @@ import { MetaStore } from '../BotMeta';
 import { createMovements } from '../physics/PhysicsPatch';
 import { ts } from '../utils';
 import { HOSTILE_MOBS, AERIAL_MOBS, CREEPER_FLEE_RADIUS } from './constants';
+import { runtimeOf } from './navigation';
+import { attackDelayMs, equipBestWeapon } from './weapons';
+
+const SCAN_EVERY_TICKS = 5;
+const MELEE_RANGE = 3.2;
+const FLEE_HEALTH = 7;
+const FLEE_DISTANCE = 20;
+const CREEPER_SAFE_DIST = 14;
+/** How far a bot chases a mob from where the fight started. */
+const MAX_CHASE_DIST = 14;
+/** A fight that takes longer than this is with something the bot cannot reach. */
+const MAX_FIGHT_MS = 20_000;
+const IGNORE_MS = 30_000;
+
+type DefendState = 'idle' | 'fleeing' | 'attacking';
 
 export class DefendBehavior {
   constructor(private readonly meta: MetaStore) {}
 
   /**
-   * Background self-defense mode.
+   * Background self-defense. Runs alongside the current task and takes over the
+   * pathfinder only while there is a threat (see `runtimeOf(bot).inCombat`).
    *
-   * Runs independently of the primary mode (does not change activeMode).
-   * Priority order:
-   *   1. Creeper within CREEPER_FLEE_RADIUS → flee
-   *   2. Hostile mob within radius → chase + attack
-   *   3. Nothing → leave pathfinder untouched
-   *
-   * When returning to idle, calls meta.resumeCallback() so async modes
-   * (explore, farm) can restart their current leg immediately instead of
-   * waiting for their 30-second timeout.
+   *   1. Creeper close by, or low health → flee
+   *   2. Visible hostile mob within radius → fight
+   *   3. Nothing → leave the task alone
    */
   start(domainBot: Bot, radius: number): void {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
+    this.stop(domainBot);
 
     const meta = this.meta.get(domainBot);
-    if (meta.defendListener) mfBot.removeListener('physicsTick', meta.defendListener);
-    if ((meta as { _defendHurtListener?: () => void })._defendHurtListener) {
-      (mfBot as NodeJS.EventEmitter).removeListener(
-        'entityHurt',
-        (meta as { _defendHurtListener?: () => void })._defendHurtListener!,
-      );
-    }
+    const runtime = runtimeOf(mfBot);
+    const ignoredUntil = new Map<number, number>();
 
-    type DefendState = 'idle' | 'fleeing' | 'attacking';
-    let defendState: DefendState = 'idle';
-    let lastThreatId: number | null = null;
+    let state: DefendState = 'idle';
+    let threatId: number | null = null;
+    let fightStartedAt = 0;
+    let fightOrigin: Vec3 | null = null;
+    let nextSwingAt = 0;
+    let nextFleeAt = 0;
     let scanTick = 0;
-    let lastHurtTime = 0;
-    const HURT_COOLDOWN_MS = 1000;
 
-    // Maximum distance the bot will chase a mob from where combat started.
-    const MAX_CHASE_DIST = 24;
-    // Position recorded when the first mob is engaged in this combat episode.
-    let combatOrigin: Vec3 | null = null;
+    const enter = (next: DefendState, mob: Entity | null): void => {
+      if (state !== next) {
+        const detail = mob ? ` "${mob.name}" dist=${Math.floor(mob.position.distanceTo(mfBot.entity.position))}m` : '';
+        console.log(`[${ts()}][Defend] ${domainBot.username}: ${state}→${next}${detail} hp=${Math.round(mfBot.health)}`);
+      }
+      if (state === 'idle' && next !== 'idle') {
+        fightStartedAt = Date.now();
+        fightOrigin = mfBot.entity.position.clone();
+      }
+      state = next;
+      threatId = mob?.id ?? null;
+      runtime.inCombat = next !== 'idle' && !runtime.sheltered;
+    };
 
-    // React to damage — scan immediately with 2× radius to catch mobs that
-    // back away after attacking before the regular 10-tick scan fires.
-    const onHurt = (entity: Entity) => {
-      if (!mfBot.entity || (entity as unknown as { id?: number }).id !== mfBot.entity.id) return;
+    const backToIdle = (): void => {
+      if (state === 'idle') return;
+      enter('idle', null);
+      if (!runtime.sheltered) mfBot.pathfinder.setGoal(null);
+      meta.resumeCallback?.();
+    };
+
+    const swingAt = (mob: Entity): void => {
+      if (Date.now() < nextSwingAt) return;
+      if (mob.position.distanceTo(mfBot.entity.position) > MELEE_RANGE) return;
+      // Swinging before the weapon recharges deals almost no damage
+      nextSwingAt = Date.now() + attackDelayMs(mfBot);
+      mfBot.lookAt(mob.position.offset(0, (mob.height ?? 1.8) * 0.8, 0), true).catch(() => {});
+      mfBot.attack(mob);
+    };
+
+    const fleeFrom = (mob: Entity): void => {
+      if (Date.now() < nextFleeAt) return;
+      nextFleeAt = Date.now() + 1500;
+      const self = mfBot.entity.position;
+      const away = self.minus(mob.position);
+      const length = Math.hypot(away.x, away.z) || 1;
+      mfBot.pathfinder.setMovements(createMovements(mfBot));
+      mfBot.pathfinder.setGoal(new goals.GoalNearXZ(
+        Math.floor(self.x + (away.x / length) * FLEE_DISTANCE),
+        Math.floor(self.z + (away.z / length) * FLEE_DISTANCE),
+        4,
+      ));
+    };
+
+    const scan = (): void => {
       const now = Date.now();
-      if (now - lastHurtTime < HURT_COOLDOWN_MS || defendState === 'attacking') {
-        console.log(`[${ts()}][Defend] ${domainBot.username}: hurt suppressed (cooldown/state=${defendState})`);
-        return;
-      }
-      lastHurtTime = now;
+      const distanceTo = (e: Entity) => e.position.distanceTo(mfBot.entity.position);
+      // Creepers are never worth fighting: ignored from afar, and once the bot
+      // starts to run it only stops well out of reach
+      const creeperRange = state === 'fleeing' ? CREEPER_SAFE_DIST : CREEPER_FLEE_RADIUS;
+      const threats = Object.values(mfBot.entities)
+        .filter(e => e.name !== undefined && HOSTILE_MOBS.has(e.name) && e.isValid !== false)
+        .filter(e => (ignoredUntil.get(e.id) ?? 0) < now)
+        .filter(e => distanceTo(e) < (e.name === 'creeper' ? creeperRange : radius) && canSee(mfBot, e))
+        .sort((a, b) => distanceTo(a) - distanceTo(b));
 
-      // Inline scan with 2× radius so we catch retreat-attackers
-      const extendedRadius = radius * 2;
-      type AnyEntity = { type?: string; name?: string; position: Vec3; id: number };
-      const nearbyMob = (Object.values(mfBot.entities) as AnyEntity[]).find(e =>
-        e.name !== undefined &&
-        HOSTILE_MOBS.has(e.name.toLowerCase()) &&
-        e.position.distanceTo(mfBot.entity.position) < extendedRadius,
-      );
+      if (threats.length === 0) return backToIdle();
 
-      if (nearbyMob) {
-        const prev = defendState;
-        defendState = 'attacking';
-        lastThreatId = nearbyMob.id;
-        const dist = Math.floor(nearbyMob.position.distanceTo(mfBot.entity.position));
-        console.warn(`[${ts()}][Defend] ${domainBot.username}: hurt→attacking "${nearbyMob.name}" dist=${dist}m (extended scan)`);
-        if (!AERIAL_MOBS.has((nearbyMob.name ?? '').toLowerCase())) {
-          mfBot.pathfinder.setMovements(createMovements(mfBot));
-          mfBot.pathfinder.setGoal(new goals.GoalFollow(nearbyMob as unknown as Entity, 1), true);
-        }
-        void prev;
-        return;
+      // Inside a shelter the bot only hits what reaches it, never opens the walls
+      if (runtime.sheltered) return enter('attacking', threats[0]);
+
+      const creeper = threats.find(e => e.name === 'creeper');
+      if (creeper || mfBot.health <= FLEE_HEALTH) {
+        const mob = creeper ?? threats[0];
+        if (state !== 'fleeing') nextFleeAt = 0;
+        enter('fleeing', mob);
+        return fleeFrom(mob);
       }
 
-      console.log(`[${ts()}][Defend] ${domainBot.username}: hurt → no mob in ${extendedRadius}m (environmental damage?)`);
-      scanTick = 9; // still trigger a regular scan next tick
+      const drifted = fightOrigin !== null && state === 'attacking' &&
+        mfBot.entity.position.distanceTo(fightOrigin) > MAX_CHASE_DIST;
+      const tooLong = state === 'attacking' && now - fightStartedAt > MAX_FIGHT_MS;
+      if (drifted || tooLong) {
+        for (const mob of threats) ignoredUntil.set(mob.id, now + IGNORE_MS);
+        return backToIdle();
+      }
+
+      const target = threats.find(e => e.id === threatId) ?? threats[0];
+      const isNewTarget = state !== 'attacking' || threatId !== target.id;
+      enter('attacking', target);
+      if (!isNewTarget) return;
+
+      equipBestWeapon(mfBot).catch(() => {});
+      if (AERIAL_MOBS.has(target.name ?? '')) {
+        mfBot.pathfinder.setGoal(null);
+      } else {
+        mfBot.pathfinder.setMovements(createMovements(mfBot));
+        mfBot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true);
+      }
     };
-    mfBot.on('entityHurt', onHurt);
-    (meta as { _defendHurtListener?: (e: Entity) => void })._defendHurtListener = onHurt;
-
-    // Clear stuck keys when pathfinder gives up
-    const onDefendPathUpdate = (r: { status: string }) => {
-      if (r.status === 'noPath') {
-        console.warn(`[${ts()}][Defend] ${domainBot.username}: noPath (state=${defendState}) — clearing control states`);
-        mfBot.clearControlStates();
-      }
-    };
-    (mfBot as NodeJS.EventEmitter).on('path_update', onDefendPathUpdate);
-    (meta as { _defendPathUpdateListener?: (r: { status: string }) => void })._defendPathUpdateListener = onDefendPathUpdate;
 
     const tick = (): void => {
       if (!mfBot.entity?.position) return;
-
-      type AnyEntity = { type?: string; name?: string; position: Vec3; id: number };
-
-      // Attack every tick while in combat
-      if (defendState === 'attacking' && lastThreatId !== null) {
-        const threat = mfBot.entities[lastThreatId] as AnyEntity | undefined;
-        if (threat && threat.position.distanceTo(mfBot.entity.position) < 3.5) {
-          mfBot.attack(threat as Parameters<MineflayerBot['attack']>[0]);
-        }
-      }
-
-      // Entity scan every 10 ticks (2 Hz baseline)
-      if (++scanTick % 10 !== 0) return;
-
-      // Priority 1 — creeper
-      const creeper = Object.values(mfBot.entities).find((e) => {
-        const entity = e as AnyEntity;
-        return entity.name === 'creeper' &&
-          entity.position.distanceTo(mfBot.entity.position) < CREEPER_FLEE_RADIUS;
-      }) as AnyEntity | undefined;
-
-      if (creeper) {
-        if (defendState !== 'fleeing' || lastThreatId !== creeper.id) {
-          const prev = defendState;
-          defendState = 'fleeing';
-          lastThreatId = creeper.id;
-          const dist = Math.floor(creeper.position.distanceTo(mfBot.entity.position));
-          console.warn(`[${ts()}][Defend] ${domainBot.username}: ${prev}→fleeing creeper id=${creeper.id} dist=${dist}m`);
-          const dx = mfBot.entity.position.x - creeper.position.x;
-          const dz = mfBot.entity.position.z - creeper.position.z;
-          const len = Math.sqrt(dx * dx + dz * dz) || 1;
-          const ft = mfBot.entity.position.plus(new Vec3((dx / len) * 20, 0, (dz / len) * 20));
-          mfBot.pathfinder.setMovements(createMovements(mfBot));
-          mfBot.pathfinder.setGoal(new goals.GoalNear(Math.floor(ft.x), Math.floor(mfBot.entity.position.y), Math.floor(ft.z), 3));
-        }
-        return;
-      }
-
-      if (defendState === 'fleeing') {
-        defendState = 'idle';
-        lastThreatId = null;
-        mfBot.pathfinder.stop();
-        console.log(`[${ts()}][Defend] ${domainBot.username}: fleeing→idle (creeper gone)`);
-      }
-
-      // Priority 2 — hostile mobs
-      const allMobs = Object.values(mfBot.entities).filter((e) => {
-        const entity = e as AnyEntity;
-        return entity.name !== undefined &&
-          HOSTILE_MOBS.has(entity.name.toLowerCase()) &&
-          entity.position.distanceTo(mfBot.entity.position) < radius;
-      }) as AnyEntity[];
-
-      // Opportunity swing: hit aerial mobs that swoop within melee range
-      for (const e of allMobs) {
-        if (!AERIAL_MOBS.has((e.name ?? '').toLowerCase())) continue;
-        if (e.position.distanceTo(mfBot.entity.position) < 3.5) {
-          mfBot.attack(e as Parameters<MineflayerBot['attack']>[0]);
-        }
-      }
-
-      const currentMobStillValid = lastThreatId !== null && allMobs.some(e => e.id === lastThreatId);
-      const groundMob = allMobs.find(e => !AERIAL_MOBS.has((e.name ?? '').toLowerCase()));
-      const primaryMob = currentMobStillValid
-        ? allMobs.find(e => e.id === lastThreatId)!
-        : (groundMob ?? allMobs[0]);
-
-      // Disengage if the bot has chased the mob too far from where combat started
-      if (defendState === 'attacking' && combatOrigin) {
-        const drift = mfBot.entity.position.distanceTo(combatOrigin);
-        if (drift > MAX_CHASE_DIST) {
-          console.warn(`[${ts()}][Defend] ${domainBot.username}: drifted ${Math.floor(drift)}m from origin — disengaging`);
-          lastThreatId = null;
-          combatOrigin = null;
-          defendState = 'idle';
-          mfBot.physicsEnabled = true;
-          mfBot.pathfinder.stop();
-          mfBot.clearControlStates();
-          meta.resumeCallback?.();
-          return;
-        }
-      }
-
-      if (primaryMob) {
-        if (defendState !== 'attacking' || lastThreatId !== primaryMob.id) {
-          const prev = defendState;
-          // Record origin only on the first transition into combat
-          if (prev !== 'attacking') combatOrigin = mfBot.entity.position.clone();
-          defendState = 'attacking';
-          lastThreatId = primaryMob.id;
-          const isAerial = AERIAL_MOBS.has((primaryMob.name ?? '').toLowerCase());
-          if (isAerial) {
-            mfBot.pathfinder.stop();
-            mfBot.clearControlStates();
-            console.log(`[${ts()}][Defend] ${domainBot.username}: ${prev}→attacking aerial "${primaryMob.name}" — holding ground`);
-          } else {
-            mfBot.pathfinder.setMovements(createMovements(mfBot));
-            mfBot.pathfinder.setGoal(new goals.GoalFollow(primaryMob as unknown as Entity, 1), true);
-            const aerialCount = allMobs.filter(e => AERIAL_MOBS.has((e.name ?? '').toLowerCase())).length;
-            const extra = aerialCount > 0 ? ` (+${aerialCount} aerial)` : '';
-            console.log(`[${ts()}][Defend] ${domainBot.username}: ${prev}→attacking "${primaryMob.name ?? primaryMob.id}" dist=${Math.floor(primaryMob.position.distanceTo(mfBot.entity.position))}m${extra}`);
-          }
-        }
-      } else if (defendState === 'attacking') {
-        const deadStillInEntities = lastThreatId !== null && !!mfBot.entities[lastThreatId];
-        combatOrigin = null;
-        defendState = 'idle';
-        mfBot.physicsEnabled = true;
-        mfBot.pathfinder.stop();
-        mfBot.clearControlStates();
-        console.log(`[${ts()}][Defend] ${domainBot.username}: attacking→idle (all mobs gone, entity still in world=${deadStillInEntities})`);
-        meta.resumeCallback?.();
-      }
+      if (++scanTick % SCAN_EVERY_TICKS === 0) scan();
+      const mob = threatId !== null ? mfBot.entities[threatId] : undefined;
+      if (mob && state !== 'idle') swingAt(mob);
     };
 
+    // The entity list is reset on death, so the fight has to be forgotten too
+    const onDeath = (): void => { state = 'idle'; threatId = null; runtime.inCombat = false; };
+
     mfBot.on('physicsTick', tick);
+    mfBot.on('death', onDeath);
     meta.defendListener = tick;
-    console.log(`[MineflayerAdapter] ${domainBot.username}: defend mode ON (radius=${radius})`);
+    meta._defendDeathListener = onDeath;
   }
 
   stop(domainBot: Bot): void {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
     const meta = this.meta.get(domainBot);
-    if (meta.defendListener) {
-      mfBot.removeListener('physicsTick', meta.defendListener);
-      delete meta.defendListener;
-    }
-    const hurtListener = (meta as { _defendHurtListener?: () => void })._defendHurtListener;
-    if (hurtListener) {
-      (mfBot as NodeJS.EventEmitter).removeListener('entityHurt', hurtListener);
-      delete (meta as { _defendHurtListener?: () => void })._defendHurtListener;
-    }
-    const pathUpdateListener = (meta as { _defendPathUpdateListener?: () => void })._defendPathUpdateListener;
-    if (pathUpdateListener) {
-      (mfBot as NodeJS.EventEmitter).removeListener('path_update', pathUpdateListener);
-      delete (meta as { _defendPathUpdateListener?: () => void })._defendPathUpdateListener;
-    }
-    console.log(`[MineflayerAdapter] ${domainBot.username}: defend mode OFF`);
+    if (meta.defendListener) mfBot.removeListener('physicsTick', meta.defendListener);
+    if (meta._defendDeathListener) mfBot.removeListener('death', meta._defendDeathListener);
+    delete meta.defendListener;
+    delete meta._defendDeathListener;
+    runtimeOf(mfBot).inCombat = false;
   }
+}
+
+/** Without this the bot would dig its way to mobs that are in caves under it. */
+function canSee(mfBot: MineflayerBot, entity: Entity): boolean {
+  const eye = mfBot.entity.position.offset(0, 1.62, 0);
+  const target = entity.position.offset(0, (entity.height ?? 1.8) * 0.8, 0);
+  const direction = target.minus(eye);
+  const distance = direction.norm();
+  if (distance < 1.5) return true;
+  const world = mfBot.world as unknown as { raycast(from: Vec3, direction: Vec3, range: number): unknown };
+  return !world.raycast(eye, direction.normalize(), distance);
 }

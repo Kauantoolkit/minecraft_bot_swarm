@@ -6,7 +6,8 @@
  * These patches intercept velocity at three layers to prevent that:
  *
  *   1. Velocity property setter on the entity object — clamps on assignment.
- *   2. entity_velocity network packet handler — drops packets with NaN values.
+ *   2. fixVelocityPackets — the source of the NaN: the protocol data names the
+ *      field `velocity`, mineflayer reads `velocityX/Y/Z`.
  *   3. Watchdog setInterval — detects and corrects NaN velocity every 50 ms.
  */
 
@@ -61,6 +62,8 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
   // 1. Desative Sprint para evitar dessincronia com os Physics Patches
   movements.allowSprinting = false; 
   movements.maxDropDown = 3;
+  // Swimming is slow and bots drown: only cross water when going around is much longer
+  (movements as Movements & { liquidCost: number }).liquidCost = 6; // missing in the typings
   
   // 2. Garanta que o bot possa quebrar folhas para chegar no tronco
   movements.canDig = true;
@@ -118,6 +121,26 @@ export function createDryMovements(mfBot: MineflayerBot): Movements {
 
 // ─── Patch installer ──────────────────────────────────────────────────────────
 
+interface VelocityPacket {
+  velocity?: { x: number; y: number; z: number };
+  velocityX?: number;
+  velocityY?: number;
+  velocityZ?: number;
+}
+
+/** Must be called right after createBot, so it runs before mineflayer's own handlers. */
+export function fixVelocityPackets(mfBot: MineflayerBot): void {
+  const fill = (packet: VelocityPacket): void => {
+    if (!packet.velocity || packet.velocityX !== undefined) return;
+    packet.velocityX = packet.velocity.x;
+    packet.velocityY = packet.velocity.y;
+    packet.velocityZ = packet.velocity.z;
+  };
+  const client = mfBot._client as unknown as NodeJS.EventEmitter;
+  client.prependListener('entity_velocity', fill);
+  client.prependListener('spawn_entity', fill);
+}
+
 export function installPhysicsPatches(domainBot: Bot): void {
   const mfBot = domainBot.handle as MineflayerBot;
   if (!mfBot?.entity) return;
@@ -134,20 +157,7 @@ export function installPhysicsPatches(domainBot: Bot): void {
     });
   }
 
-  // Patch 2: Intercept entity_velocity packets — drop if any component is NaN.
-  const clientWrite = mfBot._client.write.bind(mfBot._client);
-  mfBot._client.write = function (channel: string, packet: any) {
-    if (channel === 'play' && packet.name === 'entity_velocity') {
-      const vx = packet.params.velocityX / 8000.0;
-      const vy = packet.params.velocityY / 8000.0;
-      const vz = packet.params.velocityZ / 8000.0;
-      if (isNaN(vx) || isNaN(vy) || isNaN(vz)) {
-        console.warn(`[${ts()}] PhysicsPatch: Ignored NaN velocity packet for ${mfBot.username}`);
-        return;
-      }
-    }
-    return clientWrite(channel, packet);
-  };
+  // Patch 2 lives in fixVelocityPackets(): it has to run before login.
 
   // Patch 3: Watchdog — corrects NaN velocity/position and stuck physicsEnabled every 50 ms.
   let lastGoodPos: Vec3 | null = null;

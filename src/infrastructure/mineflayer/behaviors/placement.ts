@@ -1,0 +1,76 @@
+import { Bot as MineflayerBot } from 'mineflayer';
+import type { Block } from 'prismarine-block';
+import { Vec3 } from 'vec3';
+
+const REPLACEABLE = new Set(['air', 'cave_air', 'short_grass', 'grass', 'fern', 'dead_bush', 'snow']);
+
+export function isFree(block: Block | null): boolean {
+  return block !== null && REPLACEABLE.has(block.name);
+}
+
+export function isSolid(block: Block | null): boolean {
+  return block !== null && block.boundingBox === 'block';
+}
+
+/** Spots around the bot where a block fits: free, on solid ground, nobody standing there. */
+function* spotsAround(mfBot: MineflayerBot, needsFreeTop: boolean): Generator<Vec3> {
+  const feet = mfBot.entity.position.floored();
+  const occupied = new Set(
+    Object.values(mfBot.entities)
+      .filter(e => e.type === 'player' || e.type === 'mob')
+      .flatMap(e => [e.position.floored().toString(), e.position.floored().offset(0, 1, 0).toString()]),
+  );
+
+  for (const dy of [0, -1, 1]) {
+    for (const radius of [1, 2, 3]) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+          const spot = feet.offset(dx, dy, dz);
+          // The bot's hitbox can overlap a neighbour block when it is off-center
+          if (spot.offset(0.5, 0, 0.5).xzDistanceTo(mfBot.entity.position) < 1) continue;
+          if (occupied.has(spot.toString())) continue;
+          if (!isFree(mfBot.blockAt(spot)) || !isSolid(mfBot.blockAt(spot.offset(0, -1, 0)))) continue;
+          if (needsFreeTop && !isFree(mfBot.blockAt(spot.offset(0, 1, 0)))) continue;
+          yield spot;
+        }
+      }
+    }
+  }
+}
+
+/** At the bottom of a narrow hole there is no room for anything: digs into one of the walls. */
+async function openNiche(mfBot: MineflayerBot): Promise<void> {
+  const feet = mfBot.entity.position.floored();
+  for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const wall = mfBot.blockAt(feet.offset(x, 0, z));
+    if (!wall || !isSolid(wall) || !isSolid(mfBot.blockAt(feet.offset(x, -1, z)))) continue;
+    if (!mfBot.canDigBlock(wall)) continue;
+    const tool = mfBot.pathfinder.bestHarvestTool(wall);
+    if (tool) await mfBot.equip(tool, 'hand');
+    await mfBot.dig(wall, true);
+    return;
+  }
+}
+
+/** Places an item from the inventory on the ground nearby and returns the placed block. */
+export async function placeNearby(mfBot: MineflayerBot, itemName: string): Promise<Block> {
+  const needsFreeTop = itemName.endsWith('chest'); // or it would not open
+  if (!needsFreeTop && spotsAround(mfBot, false).next().done) await openNiche(mfBot);
+
+  let attempts = 0;
+  for (const spot of spotsAround(mfBot, needsFreeTop)) {
+    const item = mfBot.inventory.items().find(i => i.name === itemName);
+    if (!item) throw new Error(`No ${itemName} in inventory`);
+    await mfBot.equip(item, 'hand');
+    try {
+      await mfBot.placeBlock(mfBot.blockAt(spot.offset(0, -1, 0))!, new Vec3(0, 1, 0));
+    } catch {
+      // The confirmation can be lost even when the block was placed; check below
+    }
+    const placed = mfBot.blockAt(spot);
+    if (placed?.name === itemName) return placed;
+    if (++attempts >= 4) break;
+  }
+  throw new Error(`No room to place ${itemName}`);
+}

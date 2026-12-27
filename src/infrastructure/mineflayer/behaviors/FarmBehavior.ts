@@ -46,8 +46,10 @@ export class FarmBehavior {
             matching: (b) =>
               b.type === blockDef.id &&
               b.metadata === maxAge &&
-              Math.abs(b.position.x - centerX) <= radius &&
-              Math.abs(b.position.z - centerZ) <= radius,
+              // The first round of the search has no position yet
+              (!b.position || (
+                Math.abs(b.position.x - centerX) <= radius &&
+                Math.abs(b.position.z - centerZ) <= radius)),
             maxDistance: radius * 2 + 10,
           });
           if (!block) break;

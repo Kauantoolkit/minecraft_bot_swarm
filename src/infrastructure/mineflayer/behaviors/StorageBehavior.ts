@@ -2,7 +2,10 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
-import { createDryMovements, createMovements } from '../physics/PhysicsPatch';
+import type { Block } from 'prismarine-block';
+import { isEdible, surplusOf } from '../../../domain/value-objects/CarryPolicy';
+import { createDryMovements } from '../physics/PhysicsPatch';
+import { goTo } from './navigation';
 
 /** Minimum empty inventory slots before the bot considers itself "full". */
 export const INVENTORY_FULL_THRESHOLD = 5;
@@ -66,33 +69,15 @@ export class StorageBehavior {
 
 
   /**
-   * Navigate to a chest/barrel and deposit ALL items from the bot's inventory.
-   * Skips tools (anything with durability) to avoid depositing equipped gear.
+   * Navigate to a chest/barrel and deposit everything the bot does not need to
+   * survive (see CarryPolicy): gear, some food and building blocks stay with it.
    */
   async depositAll(domainBot: Bot, chestPos: Vec3): Promise<void> {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
     const targetPos = normalizeBlockPos(chestPos);
 
-    const chestBlock = mfBot.blockAt(targetPos);
-    if (!chestBlock) {
-      console.warn(`[Storage] ${domainBot.username}: no block at chest pos (${targetPos.x},${targetPos.y},${targetPos.z})`);
-      return;
-    }
-
-    // Navigate adjacent to the chest
-    mfBot.pathfinder.setMovements(createDryMovements(mfBot));
-    await new Promise<void>((res) => {
-      mfBot.pathfinder.setGoal(new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 3));
-      mfBot.once('goal_reached', res);
-      setTimeout(res, 15000);
-    });
-
-    // Re-fetch block after moving (chunk may have loaded)
-    const block = mfBot.blockAt(targetPos);
-    if (!block) {
-      throw new Error(`chest block not loaded after navigation at (${targetPos.x},${targetPos.y},${targetPos.z})`);
-    }
+    const block = await this.goToChest(mfBot, targetPos);
 
     // Verify the block is actually a container before trying to open it.
     // openChest throws "containerToOpen is neither a block nor an entity" for non-containers.
@@ -100,30 +85,54 @@ export class StorageBehavior {
       throw new Error(`block at (${targetPos.x},${targetPos.y},${targetPos.z}) is "${block.name}", not a chest`);
     }
 
-    type ChestWindow = { items(): Array<{ type: number; count: number; metadata: number; nbt?: { value?: { Damage?: { value?: number } } } }>; deposit(type: number, meta: number | null, count: number): Promise<void>; close(): void };
-    let chest: ChestWindow | null = null;
+    const chest = await mfBot.openContainer(block);
     try {
-      chest = await (mfBot as unknown as { openChest(b: unknown): Promise<ChestWindow> }).openChest(block);
-      if (!chest) return;
-
-      const items = mfBot.inventory.items() as Array<{ type: number; count: number; metadata: number; nbt?: { value?: { Damage?: { value?: number } } } } >;
-
-      for (const item of items) {
-        // Skip items with durability (tools, weapons, armor) to avoid depositing gear
-        const hasDurability = (item.nbt?.value?.Damage?.value ?? 0) > 0;
-        if (hasDurability) continue;
-
+      const delivered: string[] = [];
+      for (const { name, count } of surplusOf(mfBot.inventory.items())) {
+        const type = mfBot.registry.itemsByName[name].id;
         try {
-          await chest.deposit(item.type, item.metadata ?? null, item.count);
+          await chest.deposit(type, null, count);
+          delivered.push(`${count}x ${name}`);
         } catch {
-          // Item may have already been moved or slot changed — skip
+          throw new Error(`chest full at (${targetPos.x},${targetPos.y},${targetPos.z})`);
         }
       }
-
-      console.log(`[Storage] ${domainBot.username}: deposited inventory → (${targetPos.x},${targetPos.y},${targetPos.z})`);
+      console.log(`[Storage] ${domainBot.username}: deposited ${delivered.join(', ') || 'nothing'}`);
     } finally {
-      chest?.close();
+      chest.close();
     }
+  }
+
+  /** Takes up to `count` food items of any kind. Returns how many it got. */
+  async withdrawFood(domainBot: Bot, chestPos: Vec3, count: number): Promise<number> {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (!mfBot) return 0;
+    const chest = await mfBot.openContainer(await this.goToChest(mfBot, normalizeBlockPos(chestPos)));
+    let taken = 0;
+    try {
+      for (const item of chest.containerItems().filter(i => isEdible(i.name))) {
+        if (taken >= count) break;
+        const amount = Math.min(item.count, count - taken);
+        await chest.withdraw(item.type, null, amount);
+        taken += amount;
+      }
+    } finally {
+      chest.close();
+    }
+    if (taken > 0) console.log(`[Storage] ${domainBot.username}: took ${taken} food`);
+    return taken;
+  }
+
+  private async goToChest(mfBot: MineflayerBot, pos: Vec3): Promise<Block> {
+    const where = `(${pos.x},${pos.y},${pos.z})`;
+    const timeoutMs = 30_000 + mfBot.entity.position.distanceTo(pos) * 600; // hunters come from far away
+    const reached = await goTo(mfBot, new goals.GoalNear(pos.x, pos.y, pos.z, 2), timeoutMs);
+    const block = mfBot.blockAt(pos);
+    if (block && !CHEST_BLOCK_NAMES.includes(block.name)) {
+      throw new Error(`block at ${where} is "${block.name}", not a chest`);
+    }
+    if (!reached || !block) throw new Error(`could not reach the chest at ${where}`);
+    return block;
   }
 
   /**
@@ -143,27 +152,12 @@ export class StorageBehavior {
       return 0;
     }
 
-    const block = mfBot.blockAt(targetPos);
-    if (!block) return 0;
-
-    mfBot.pathfinder.setMovements(createDryMovements(mfBot));
-    await new Promise<void>((res) => {
-      mfBot.pathfinder.setGoal(new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 3));
-      mfBot.once('goal_reached', res);
-      setTimeout(res, 15000);
-    });
-
-    const freshBlock = mfBot.blockAt(targetPos);
-    if (!freshBlock) return 0;
-
-    type Chest = { items(): Array<{ type: number; count: number; metadata: number }>; withdraw(type: number, meta: number | null, count: number): Promise<void>; close(): void };
-    let chest: Chest | null = null;
+    const block = await this.goToChest(mfBot, targetPos);
+    const chest = await mfBot.openContainer(block);
     let withdrawn = 0;
     try {
-      chest = await (mfBot as unknown as { openChest(b: unknown): Promise<Chest> }).openChest(freshBlock);
-      if (!chest) return 0;
-
-      const chestItems = chest.items().filter(i => i.type === itemDef.id);
+      // items() would list the bot's own inventory
+      const chestItems = chest.containerItems().filter(i => i.type === itemDef.id);
       const available = chestItems.reduce((sum, i) => sum + i.count, 0);
       const toWithdraw = Math.min(count, available);
       if (toWithdraw === 0) {
@@ -177,7 +171,7 @@ export class StorageBehavior {
     } catch (err) {
       console.warn(`[Storage] ${domainBot.username}: withdraw failed — ${err}`);
     } finally {
-      chest?.close();
+      chest.close();
     }
     return withdrawn;
   }

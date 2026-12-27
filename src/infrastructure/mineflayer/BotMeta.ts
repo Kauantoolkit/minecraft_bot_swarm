@@ -24,8 +24,7 @@ export interface BotMeta {
 
   // ── Defend — background, independent of the primary mode ────────────────
   defendListener?: () => void;
-  _defendHurtListener?: (e: unknown) => void;
-  _defendPathUpdateListener?: (r: { status: string }) => void;
+  _defendDeathListener?: () => void;
 
   // ── Avoid ────────────────────────────────────────────────────────────────
   avoidListener?: () => void;

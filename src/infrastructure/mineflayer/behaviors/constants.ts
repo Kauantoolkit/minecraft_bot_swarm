@@ -1,6 +1,9 @@
-/** Hostile mob types that defend and bodyguard modes react to. */
+/**
+ * Hostile mob types that defend and bodyguard modes react to.
+ * Endermen are left out: they only attack if provoked, and win.
+ */
 export const HOSTILE_MOBS = new Set([
-  'zombie', 'skeleton', 'creeper', 'spider', 'cave_spider', 'enderman',
+  'zombie', 'skeleton', 'creeper', 'spider', 'cave_spider',
   'witch', 'pillager', 'vindicator', 'ravager', 'phantom', 'drowned',
   'husk', 'stray', 'wither_skeleton', 'blaze', 'ghast', 'magma_cube',
   'slime', 'silverfish', 'endermite', 'guardian', 'elder_guardian',
