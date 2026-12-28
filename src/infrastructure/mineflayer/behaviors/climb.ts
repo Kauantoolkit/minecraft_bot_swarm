@@ -22,6 +22,18 @@ export function isUnderground(mfBot: MineflayerBot): boolean {
   return roof >= 3;
 }
 
+const SAFE_FALL = 3;
+
+/** Water, or ground close enough to drop to without getting hurt. */
+function isWayDown(mfBot: MineflayerBot, cell: Vec3): boolean {
+  for (let depth = 1; depth <= SAFE_FALL + 1; depth++) {
+    const block = mfBot.blockAt(cell.offset(0, -depth, 0));
+    if (block?.name === 'lava') return false;
+    if (block?.name === 'water' || isSolid(block)) return true;
+  }
+  return false;
+}
+
 /**
  * In a hole with no side to walk or jump to. The pathfinder does not dig under
  * sand or gravel, so in the desert it never gets out of one.
@@ -35,6 +47,8 @@ export function isInPit(mfBot: MineflayerBot): boolean {
     const next = feet.plus(side);
     const [below, level, above, top] = [-1, 0, 1, 2].map(y => isOpen(next.offset(0, y, 0)));
     if (above && ((level && !below) || (!level && top))) return false;
+    // Down a step or two, or into the water, is a way out as well
+    if (above && level && isWayDown(mfBot, next)) return false;
     if (!above) walls++;
   }
   return walls >= 2; // and not on top of a pillar
