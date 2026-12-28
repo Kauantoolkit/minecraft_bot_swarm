@@ -8,7 +8,6 @@ import { CELL_SIZE } from '../mineflayer/TerrainScout';
 import { recent as recentLogs } from '../LogBuffer';
 import { isLocalRequest } from './localRequest';
 import type { Orchestrator } from '../../orchestrator/Orchestrator';
-import type { ColonyPhase } from '../../orchestrator/GlobalState';
 
 const PUBLIC_DIR = path.resolve(__dirname, '../../../public');
 const PAGES: Record<string, { file: string; type: string }> = {
@@ -154,7 +153,6 @@ export class WebServer {
       available: true,
       autonomous: orchestrator.isAutonomous(),
       timeOfDay: Array.from(state.bots.values()).find(rec => rec.connected)?.timeOfDay ?? null,
-      phase: state.phase,
       storagePos: state.storagePos,
       bases: orchestrator.bases(),
       targets: [...state.threats],
@@ -169,10 +167,9 @@ export class WebServer {
     const { orchestrator } = this;
     if (!orchestrator) return this.json(res, 503, { error: 'Orchestrator not available' });
 
-    const { action, botId, phase, durationMs, username } = body as {
+    const { action, botId, durationMs, username } = body as {
       action: string;
       botId?: string;
-      phase?: ColonyPhase;
       durationMs?: number;
       username?: string;
     };
@@ -188,7 +185,6 @@ export class WebServer {
       case 'resume_all':        orchestrator.enableAutonomous(); break;
       case 'pause_bot':         if (botId) orchestrator.pauseBot(botId, durationMs ?? 300_000); break;
       case 'resume_bot':        if (botId) orchestrator.resumeBot(botId); break;
-      case 'set_phase':         if (phase) orchestrator.setPhase(phase); break;
       case 'clear_storage_pos': orchestrator.clearStoragePos(); break;
       default:
         return this.json(res, 400, { error: `Unknown action: ${action}` });

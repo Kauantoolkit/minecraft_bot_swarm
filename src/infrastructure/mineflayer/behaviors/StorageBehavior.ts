@@ -6,7 +6,7 @@ import type { Block } from 'prismarine-block';
 import { isEdible, surplusOf } from '../../../domain/value-objects/CarryPolicy';
 import { createDryMovements } from '../physics/PhysicsPatch';
 import { goTo } from './navigation';
-import type { Cargo } from '../../../ipc/messages';
+import type { Cargo, ItemSummary, Supply } from '../../../ipc/messages';
 
 /** Food is scarce, so a load never empties the chest of a big group. */
 const CARGO_SIZE: Record<Cargo, number> = { food: 24, materials: 256 };
@@ -31,7 +31,33 @@ function normalizeBlockPos(pos: Vec3): Vec3 {
   return new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
 }
 
+export type ChestSeenFn = (position: Vec3, items: ItemSummary[], usedSlots: number) => void;
+type Chest = Awaited<ReturnType<MineflayerBot['openContainer']>>;
+
 export class StorageBehavior {
+  /** The colony plans with what each bot sees when it opens a chest. */
+  constructor(private readonly onSeen: ChestSeenFn = () => {}) {}
+
+  private close(chest: Chest, position: Vec3): void {
+    const items = chest.containerItems();
+    this.onSeen(position, items.map(({ name, count }) => ({ name, count })), items.length);
+    chest.close();
+  }
+
+  /** Only looks at what is inside. */
+  async inspect(domainBot: Bot, chestPos: Vec3): Promise<void> {
+    await this.withdrawWhere(domainBot, chestPos, () => false, 0);
+  }
+
+  /** Gets the exact materials for a job. Fails if somebody took them first. */
+  async fetch(domainBot: Bot, supplies: Supply[]): Promise<void> {
+    for (const { chestPos, itemName, count } of supplies) {
+      const position = new Vec3(chestPos.x, chestPos.y, chestPos.z);
+      const taken = await this.withdrawWhere(domainBot, position, name => name === itemName, count);
+      if (taken < count) throw new Error(`Supplies missing: ${itemName}`);
+    }
+  }
+
   /**
    * Navigate to (x, y, z) and scan the surrounding area for chest/barrel blocks.
    * Returns their positions so the caller can register them in StorageCache.
@@ -103,7 +129,7 @@ export class StorageBehavior {
       }
       console.log(`[Storage] ${domainBot.username}: deposited ${delivered.join(', ') || 'nothing'}`);
     } finally {
-      chest.close();
+      this.close(chest, targetPos);
     }
   }
 
@@ -140,7 +166,7 @@ export class StorageBehavior {
         taken += amount;
       }
     } finally {
-      chest.close();
+      this.close(chest, normalizeBlockPos(chestPos));
     }
     return taken;
   }
@@ -193,7 +219,7 @@ export class StorageBehavior {
     } catch (err) {
       console.warn(`[Storage] ${domainBot.username}: withdraw failed — ${err}`);
     } finally {
-      chest.close();
+      this.close(chest, targetPos);
     }
     return withdrawn;
   }

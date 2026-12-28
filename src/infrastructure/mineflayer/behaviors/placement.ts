@@ -1,6 +1,7 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import type { Block } from 'prismarine-block';
 import { Vec3 } from 'vec3';
+import { isBuiltGround, isKeptFree } from '../sites';
 
 const REPLACEABLE = new Set(['air', 'cave_air', 'short_grass', 'grass', 'fern', 'dead_bush', 'snow']);
 
@@ -10,6 +11,22 @@ export function isFree(block: Block | null): boolean {
 
 export function isSolid(block: Block | null): boolean {
   return block !== null && block.boundingBox === 'block';
+}
+
+const FILLERS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite'];
+
+/** Closes a cell with plain earth or stone. Returns false when the bot has none or cannot reach. */
+export async function fillCell(mfBot: MineflayerBot, cell: Vec3): Promise<boolean> {
+  for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+    const support = mfBot.blockAt(cell.offset(x, y, z));
+    if (!support || !isSolid(support)) continue;
+    const item = mfBot.inventory.items().find(i => FILLERS.includes(i.name));
+    if (!item) return false;
+    await mfBot.equip(item, 'hand');
+    await mfBot.placeBlock(support, new Vec3(-x, -y, -z)).catch(() => {});
+    if (isSolid(mfBot.blockAt(cell))) return true;
+  }
+  return false;
 }
 
 /** Spots around the bot where a block fits: free, on solid ground, nobody standing there. */
@@ -29,7 +46,7 @@ function* spotsAround(mfBot: MineflayerBot, needsFreeTop: boolean): Generator<Ve
           const spot = feet.offset(dx, dy, dz);
           // The bot's hitbox can overlap a neighbour block when it is off-center
           if (spot.offset(0.5, 0, 0.5).xzDistanceTo(mfBot.entity.position) < 1) continue;
-          if (occupied.has(spot.toString())) continue;
+          if (occupied.has(spot.toString()) || isKeptFree(spot)) continue;
           if (!isFree(mfBot.blockAt(spot)) || !isSolid(mfBot.blockAt(spot.offset(0, -1, 0)))) continue;
           if (needsFreeTop && !isFree(mfBot.blockAt(spot.offset(0, 1, 0)))) continue;
           yield spot;
@@ -45,7 +62,7 @@ async function openNiche(mfBot: MineflayerBot): Promise<void> {
   for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const wall = mfBot.blockAt(feet.offset(x, 0, z));
     if (!wall || !isSolid(wall) || !isSolid(mfBot.blockAt(feet.offset(x, -1, z)))) continue;
-    if (!mfBot.canDigBlock(wall)) continue;
+    if (!mfBot.canDigBlock(wall) || isBuiltGround(wall.position)) continue;
     const tool = mfBot.pathfinder.bestHarvestTool(wall);
     if (tool) await mfBot.equip(tool, 'hand');
     await mfBot.dig(wall, true);

@@ -5,15 +5,8 @@ export type Role =
   | 'hauler'
   | 'builder'
   | 'farmer'
-  | 'soldier'
+  | 'settler'            // main base: whatever it needs next
   | 'unassigned';
-
-export type ColonyPhase =
-  | 'bootstrap'          // no tools, gather wood first
-  | 'resource_gathering' // stone/iron tools, mine resources
-  | 'base_building'      // enough materials, build a base
-  | 'expansion'          // expand farm / mine deeper
-  | 'combat';            // active threat
 
 /** Full view of a single bot maintained by the Orchestrator. */
 export interface BotRecord extends BotSnapshot {
@@ -27,18 +20,14 @@ export interface BotRecord extends BotSnapshot {
 export interface GlobalState {
   bots:          Map<string, BotRecord>;
   storagePos:    SerializedVec3 | null;
-  resources:     Map<string, number>;  // item name → approx count in storage
   threats:       Set<string>;          // hostile player usernames
-  phase:         ColonyPhase;
 }
 
 export function createGlobalState(): GlobalState {
   return {
     bots:       new Map(),
     storagePos: null,
-    resources:  new Map(),
     threats:    new Set(),
-    phase:      'bootstrap',
   };
 }
 

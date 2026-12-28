@@ -1,7 +1,7 @@
 import mineflayer, { Bot as MineflayerBot } from 'mineflayer';
 import { pathfinder } from 'mineflayer-pathfinder';
 import type { BotView } from '../web/BotView';
-import type { Cargo } from '../../ipc/messages';
+import type { Cargo, Supply } from '../../ipc/messages';
 import { Bot } from '../../domain/entities/Bot';
 import { BotState } from '../../domain/value-objects/BotState';
 import { ConnectionOptions } from '../network/NetworkProvider';
@@ -20,7 +20,9 @@ import { FarmBehavior } from './behaviors/FarmBehavior';
 import { ExploreBehavior } from './behaviors/ExploreBehavior';
 import { InventoryBehavior } from './behaviors/InventoryBehavior';
 import { MiningBehavior, DepositFn } from './behaviors/MiningBehavior';
-import { StorageBehavior } from './behaviors/StorageBehavior';
+import { ChestSeenFn, StorageBehavior } from './behaviors/StorageBehavior';
+import { BaseBehavior } from './behaviors/BaseBehavior';
+import type { BaseSite } from '../../domain/value-objects/BasePlan';
 import { CraftingBehavior } from './behaviors/CraftingBehavior';
 import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
 import { watchBreath } from './behaviors/BreathBehavior';
@@ -44,7 +46,8 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly exploreBehavior   = new ExploreBehavior(this.metaStore);
   private readonly inventoryBehavior = new InventoryBehavior();
   private readonly miningBehavior    = new MiningBehavior();
-  private readonly storageBehavior   = new StorageBehavior();
+  private readonly baseBehavior      = new BaseBehavior();
+  private readonly storageBehavior: StorageBehavior;
   private readonly craftingBehavior  = new CraftingBehavior();
   private readonly survivalBehavior  = new SurvivalBehavior(
     this.miningBehavior, this.craftingBehavior, this.inventoryBehavior,
@@ -52,6 +55,10 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly travelBehavior    = new TravelBehavior();
   private readonly chaseBehavior     = new ChaseBehavior();
   private readonly views             = new Map<string, BotView>();
+
+  constructor(onChestSeen?: ChestSeenFn) {
+    this.storageBehavior = new StorageBehavior(onChestSeen);
+  }
 
   private getMeta(bot: Bot): BotMeta {
     return this.metaStore.get(bot);
@@ -242,8 +249,42 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.miningBehavior.collect(domainBot, blockName, count, this.depositTo(chestPos));
   }
 
-  digStairs(domainBot: Bot, base: Vec3, lane: number, count: number): Promise<void> {
-    return this.miningBehavior.digStairs(domainBot, base, lane, count);
+  digStairs(domainBot: Bot, site: BaseSite, lane: number, count: number): Promise<void> {
+    return this.miningBehavior.digStairs(domainBot, site, lane, count);
+  }
+
+  // ── Building the base ─────────────────────────────────────────────────────
+
+  survey(domainBot: Bot, near: Vec3): Vec3 {
+    return this.baseBehavior.survey(domainBot, near);
+  }
+
+  levelYard(domainBot: Bot, site: BaseSite, fromEnd: boolean): Promise<void> {
+    return this.baseBehavior.levelYard(domainBot, site, fromEnd);
+  }
+
+  placeAt(domainBot: Bot, itemName: string, spot: Vec3, center: Vec3): Promise<void> {
+    return this.baseBehavior.placeAt(domainBot, itemName, spot, center);
+  }
+
+  smelt(domainBot: Bot, furnace: Vec3, input: string, fuel: string, count: number, fuelCount: number): Promise<void> {
+    return this.baseBehavior.smelt(domainBot, furnace, input, fuel, count, fuelCount);
+  }
+
+  make(domainBot: Bot, itemName: string, count: number): Promise<void> {
+    return this.survivalBehavior.make(domainBot, itemName, count);
+  }
+
+  recover(domainBot: Bot, at: Vec3): Promise<void> {
+    return this.survivalBehavior.recover(domainBot, at);
+  }
+
+  inspectChest(domainBot: Bot, chestPos: Vec3): Promise<void> {
+    return this.storageBehavior.inspect(domainBot, chestPos);
+  }
+
+  fetch(domainBot: Bot, supplies: Supply[]): Promise<void> {
+    return this.storageBehavior.fetch(domainBot, supplies);
   }
 
   collectVein(domainBot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void> {
@@ -303,10 +344,6 @@ export class MineflayerAdapter implements IBotAdapter {
 
   craftItem(domainBot: Bot, itemName: string, count: number): Promise<void> {
     return this.craftingBehavior.craft(domainBot, itemName, count);
-  }
-
-  placeChest(domainBot: Bot, x: number, y: number, z: number): Promise<Vec3> {
-    return this.survivalBehavior.placeChestAt(domainBot, x, y, z);
   }
 
   scanNearbyChests(domainBot: Bot, x: number, y: number, z: number, radius: number): Promise<Array<{ x: number; y: number; z: number }>> {

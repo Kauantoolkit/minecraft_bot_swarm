@@ -16,7 +16,8 @@ import { Bot } from '../domain/entities/Bot';
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { StorageBehavior } from '../infrastructure/mineflayer/behaviors/StorageBehavior';
 import { TerrainScout } from '../infrastructure/mineflayer/TerrainScout';
-import { DEFEND_RADIUS, TaskRunner, toVec3 } from '../tasks/TaskRunner';
+import { setSites } from '../infrastructure/mineflayer/sites';
+import { DEFEND_RADIUS, TaskRunner, toSite, toVec3 } from '../tasks/TaskRunner';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 import type {
@@ -54,7 +55,8 @@ const domainBot = new Bot({
   username: data.username,
   proxy: data.proxyUrl ? { url: data.proxyUrl } : undefined,
 });
-const adapter = new MineflayerAdapter();
+const adapter = new MineflayerAdapter((position, items, usedSlots) =>
+  send({ type: 'CHEST_SEEN', position: { x: position.x, y: position.y, z: position.z }, items, usedSlots }));
 const storageBehavior = new StorageBehavior();
 const terrain = new TerrainScout();
 /** Players this bot has to report if it sees them. */
@@ -68,6 +70,7 @@ const tasks = new TaskRunner(
   (label, positions) => send({ type: 'CHESTS_PLACED', label, positions }),
   intel,
   () => strikeOrdered,
+  center => send({ type: 'SITE_FOUND', center: { x: center.x, y: center.y, z: center.z } }),
 );
 
 let readySent = false;
@@ -141,6 +144,11 @@ function attachRuntimeListeners(mfBot: MineflayerBot): void {
     if (entity === mfBot.entity && source?.type === 'player' && source.username) {
       send({ type: 'HIT_BY_PLAYER', username: source.username });
     }
+  });
+
+  mfBot.on('death', () => {
+    const { x, y, z } = mfBot.entity.position.floored();
+    send({ type: 'DIED', position: { x, y, z } });
   });
 
   // 'end' always follows 'kicked', and that is where the reconnection starts
@@ -386,6 +394,10 @@ port.on('message', (msg: MainToWorkerMsg) => {
     // Intel
     case 'RELATIONS':
       adapter.shareRelations(msg.relations);
+      break;
+
+    case 'SITES':
+      setSites(msg.sites.map(toSite));
       break;
 
     case 'WATCH_FOR':

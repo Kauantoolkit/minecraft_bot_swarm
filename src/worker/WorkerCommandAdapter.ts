@@ -12,6 +12,7 @@ import type {
   WorkerToMainMsg,
   BotSnapshot,
   TaskDescriptor,
+  SerializedSite,
   SerializedVec3,
 } from '../ipc/messages';
 
@@ -187,6 +188,18 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
 
       case 'CHESTS_PLACED':
         this.emit('chests_placed', domainBot.id, msg.label, msg.positions);
+        break;
+
+      case 'CHEST_SEEN':
+        this.emit('chest_seen', msg.position, msg.items, msg.usedSlots);
+        break;
+
+      case 'SITE_FOUND':
+        this.emit('site_found', domainBot.id, msg.center);
+        break;
+
+      case 'DIED':
+        this.emit('died', domainBot.id, msg.position);
         break;
 
       case 'LOG': {
@@ -404,6 +417,10 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
   /** Tells every bot which players to report on sight. */
   watchFor(usernames: string[]): void {
     for (const botId of this.workers.keys()) this.send(botId, { type: 'WATCH_FOR', usernames });
+  }
+
+  shareSites(sites: SerializedSite[]): void {
+    for (const botId of this.workers.keys()) this.send(botId, { type: 'SITES', sites });
   }
 
   /** Passes on where the hunted player is, and whether it is time to attack. */

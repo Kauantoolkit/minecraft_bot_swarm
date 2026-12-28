@@ -9,6 +9,9 @@
  *   2. fixVelocityPackets — the source of the NaN: the protocol data names the
  *      field `velocity`, mineflayer reads `velocityX/Y/Z`.
  *   3. Watchdog setInterval — detects and corrects NaN velocity every 50 ms.
+ *
+ * It also fixes climbing by placing blocks (fixTowering) and bots that get
+ * stuck against a block (fixWallContact).
  */
 
 import { Bot as MineflayerBot } from 'mineflayer';
@@ -16,6 +19,7 @@ import { Movements } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { ts } from '../utils';
+import { isBuiltGround, isKeptFree } from '../sites';
 
 // ─── Pure helpers ─────────────────────────────────────────────────────────────
 
@@ -53,6 +57,9 @@ const SCAFFOLDING_BLOCK_NAMES = [
   'netherrack', 'cobbled_deepslate', 'andesite', 'diorite', 'granite',
 ];
 
+/** The pathfinder gives up on any move that costs more than 100. */
+const FORBIDDEN = 1_000;
+
 type McData = { blocksByName: Record<string, { id: number } | undefined>; itemsByName: Record<string, { id: number } | undefined> };
 
 function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = false): Movements {
@@ -79,6 +86,13 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
     const block = mcData.blocksByName[name];
     if (block) movements.blocksToAvoid.add(block.id);
   }
+
+  // What the colony built is walked on, never dug or filled in by somebody passing by
+  const areas = movements as unknown as Record<
+    'exclusionAreasBreak' | 'exclusionAreasPlace', Array<(block: { position: Vec3 }) => number>
+  >;
+  areas.exclusionAreasBreak.push(block => (isBuiltGround(block.position) ? FORBIDDEN : 0));
+  areas.exclusionAreasPlace.push(block => (isKeptFree(block.position) ? FORBIDDEN : 0));
 
   // 3. Melhore a lógica de Scaffold para não depender apenas do inventário atual
   if (scaffold) {
@@ -200,10 +214,37 @@ function jumpAbove(mfBot: MineflayerBot, height: number): Promise<void> {
   });
 }
 
+const HALF_WIDTH = 0.3;
+const HAIR = 1e-6;
+
+/**
+ * Moves a coordinate a hair away from the block it touches. Against the block
+ * that ends at 32 the bot stops at 32.3, but 32.3 - 0.3 is 31.999999999999996:
+ * the physics takes it as already inside and walks through, the server puts it
+ * back, and the bot pushes against that block forever.
+ */
+export function keepClear(coordinate: number): number {
+  const low = coordinate - HALF_WIDTH;
+  const high = coordinate + HALF_WIDTH;
+  if (Math.abs(low - Math.round(low)) < HAIR) return Math.round(low) + HALF_WIDTH + HAIR;
+  if (Math.abs(high - Math.round(high)) < HAIR) return Math.round(high) - HALF_WIDTH - HAIR;
+  return coordinate;
+}
+
+function fixWallContact(mfBot: MineflayerBot): void {
+  // Runs after the move is computed and before it is sent
+  mfBot.on('physicsTick', () => {
+    const { position } = mfBot.entity;
+    position.x = keepClear(position.x);
+    position.z = keepClear(position.z);
+  });
+}
+
 export function installPhysicsPatches(domainBot: Bot): void {
   const mfBot = domainBot.handle as MineflayerBot;
   if (!mfBot?.entity) return;
   fixTowering(mfBot);
+  fixWallContact(mfBot);
 
   const entity = mfBot.entity;
 

@@ -2,7 +2,8 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
-import { countFood, countWhere } from '../../../domain/value-objects/CarryPolicy';
+import { countFood, countWhere, isLog } from '../../../domain/value-objects/CarryPolicy';
+import { isBuiltGround, isKeptFree, siteNear } from '../sites';
 import { isNight } from '../../../domain/value-objects/DayCycle';
 import { MetaStore } from '../BotMeta';
 import { CraftingBehavior } from './CraftingBehavior';
@@ -11,7 +12,7 @@ import { MiningBehavior } from './MiningBehavior';
 import { collectDrops } from './drops';
 import { reachLand } from './land';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
-import { isFree, isSolid, placeNearby } from './placement';
+import { fillCell, isFree, isSolid } from './placement';
 import { attackDelayMs, equipBestWeapon } from './weapons';
 
 const ANIMALS = new Set(['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom']);
@@ -25,7 +26,11 @@ const SHELTER_DEPTH = 3;
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
 const HUNT_RANGE = 80;
 
-const isLog = (name: string) => /_(log|stem)$/.test(name);
+const DIG_IN_RANGE = 12;
+const STICKS: Record<string, number> = { torch: 1, iron_pickaxe: 2, iron_sword: 1 };
+const PLANKS: Record<string, number> = { chest: 8, crafting_table: 4 };
+const NEEDS_NO_TABLE = new Set(['torch', 'crafting_table']);
+
 const planksOf = (log: string) => log.replace('stripped_', '').replace(/_(log|stem)$/, '_planks');
 
 /** What a bot needs to stay alive on its own: tools, food and a place to spend the night. */
@@ -83,13 +88,27 @@ export class SurvivalBehavior {
     await this.crafting.craft(domainBot, 'chest', 1);
   }
 
-  /** Makes a chest and places it as close as possible to the given spot. */
-  async placeChestAt(domainBot: Bot, x: number, y: number, z: number): Promise<Vec3> {
+  /** Makes something the base needs, with its sticks, planks and table if they are missing. */
+  async make(domainBot: Bot, itemName: string, count: number): Promise<void> {
     const mfBot = this.require(domainBot);
-    await this.packChest(domainBot);
-    await goTo(mfBot, new goals.GoalNear(x, y, z, 3), 60_000);
-    await waitForPeace(mfBot);
-    return (await placeNearby(mfBot, 'chest')).position;
+    const missing = count - this.count(mfBot, itemName);
+    if (missing <= 0) return;
+    const sticks = Math.max(0, (STICKS[itemName] ?? 0) - this.count(mfBot, 'stick'));
+    const table = NEEDS_NO_TABLE.has(itemName) || this.count(mfBot, 'crafting_table') > 0 ? 0 : 4;
+    const planks = (PLANKS[itemName] ?? 0) * missing + (sticks > 0 ? 2 : 0) + table;
+    if (planks > 0) await this.ensurePlanks(domainBot, planks);
+    await this.crafting.craftAll(domainBot, [
+      { itemName: 'stick', count: sticks },
+      { itemName, count: missing },
+    ]);
+  }
+
+  /** Walks to where somebody died and picks up what is still there. */
+  async recover(domainBot: Bot, at: Vec3): Promise<void> {
+    const mfBot = this.require(domainBot);
+    if (!await goTo(mfBot, new goals.GoalNear(at.x, at.y, at.z, 3), 60_000)) throw new Error('Could not get to the lost items');
+    await collectDrops(mfBot, at, 10, 15_000);
+    console.log(`[Survival] ${domainBot.username}: picked up what was lost at ${at}`);
   }
 
   /** Recipes do not mix wood types, so what counts is the amount of a single type. */
@@ -198,6 +217,7 @@ export class SurvivalBehavior {
     let roof: Vec3 | null = null;
     for (let attempt = 0; attempt < 5 && !roof && inTheDark(); attempt++) {
       await reachLand(mfBot); // there is no hole to dig in the middle of a lake
+      await this.leaveBase(mfBot);
       roof = await this.digIn(mfBot);
       if (!roof) await this.wander(domainBot, mfBot.entity.position, 24);
     }
@@ -223,7 +243,22 @@ export class SurvivalBehavior {
     }
     const block = mfBot.blockAt(roof);
     if (block && isSolid(block)) await mfBot.dig(block, true).catch(() => {});
+    // Going up on the earth that came out, so no hole is left behind
+    for (let i = 0; i < SHELTER_DEPTH + 2 && mfBot.entity.position.y < roof.y; i++) {
+      await sleep(300); // time to pick up the block of the roof
+      await fillCell(mfBot, mfBot.entity.position.floored());
+    }
     console.log(`[Survival] ${domainBot.username}: left the shelter`);
+  }
+
+  /** Nobody digs a hole in the yard or in the mine. */
+  private async leaveBase(mfBot: MineflayerBot): Promise<void> {
+    const feet = mfBot.entity.position.floored();
+    const site = siteNear(feet, HUNT_RANGE);
+    if (!site || !isKeptFree(feet)) return;
+    const angle = Math.random() * Math.PI * 2;
+    const [x, z] = [site.center.x + Math.cos(angle) * 14, site.center.z + Math.sin(angle) * 14];
+    await goTo(mfBot, new goals.GoalNear(Math.floor(x), site.center.y, Math.floor(z), 4), 60_000);
   }
 
   /** Returns the position of the block that closes the hole, or null if it did not work out. */
@@ -278,13 +313,14 @@ export class SurvivalBehavior {
       .map(e => e.position);
 
     const candidates: Vec3[] = [];
-    for (let dx = -8; dx <= 8; dx++) {
-      for (let dz = -8; dz <= 8; dz++) {
+    for (let dx = -DIG_IN_RANGE; dx <= DIG_IN_RANGE; dx++) {
+      for (let dz = -DIG_IN_RANGE; dz <= DIG_IN_RANGE; dz++) {
         for (let dy = -4; dy <= 3; dy++) candidates.push(feet.offset(dx, dy, dz));
       }
     }
     candidates.sort((a, b) => a.distanceTo(feet) - b.distanceTo(feet));
     return candidates.find(ground =>
+      !isBuiltGround(ground) &&
       isFree(mfBot.blockAt(ground.offset(0, 1, 0))) &&
       isFree(mfBot.blockAt(ground.offset(0, 2, 0))) &&
       !taken.some(p => p.xzDistanceTo(ground.offset(0.5, 0, 0.5)) < 4) &&

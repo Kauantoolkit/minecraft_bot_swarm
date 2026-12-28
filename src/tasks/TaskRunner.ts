@@ -1,6 +1,7 @@
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { Bot } from '../domain/entities/Bot';
-import { NOTHING_TO_CARRY, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
+import type { BaseSite } from '../domain/value-objects/BasePlan';
+import { NOTHING_TO_CARRY, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 
@@ -26,11 +27,12 @@ export class TaskRunner {
   constructor(
     private readonly adapter: MineflayerAdapter,
     private readonly bot: Bot,
-    /** Called when a build_storage task places chests — main thread registers them. */
+    /** Called when a task places a chest — main thread registers it. */
     private readonly onChestsPlaced: (label: string, positions: SerializedVec3[]) => void,
     /** What the rest of the swarm knows about the player being hunted. */
     private readonly intel: SwarmIntel,
     private readonly mayStrike: () => boolean,
+    private readonly onSiteFound: (center: Vec3) => void,
   ) {}
 
   get currentTaskId(): string | null { return this._currentTaskId; }
@@ -144,7 +146,51 @@ export class TaskRunner {
       }
 
       case 'dig_mine':
-        await this.adapter.digStairs(this.bot, toVec3(d.params.base), d.params.lane, d.params.count);
+        await this.adapter.digStairs(this.bot, toSite(d.params.site), d.params.lane, d.params.count);
+        break;
+
+      case 'survey':
+        this.onSiteFound(this.adapter.survey(this.bot, toVec3(d.params.near)));
+        break;
+
+      case 'level_yard':
+        await this.adapter.levelYard(this.bot, toSite(d.params.site), d.params.fromEnd);
+        break;
+
+      case 'inspect':
+        await this.adapter.inspectChest(this.bot, toVec3(d.params.chestPos));
+        break;
+
+      case 'make': {
+        const { itemName, count, supplies, chestPos } = d.params;
+        await this.adapter.fetch(this.bot, supplies);
+        await this.adapter.make(this.bot, itemName, count);
+        if (chestPos) await this.adapter.depositAll(this.bot, toVec3(chestPos));
+        break;
+      }
+
+      case 'place': {
+        const { itemName, spots, supplies, storageLabel } = d.params;
+        await this.adapter.fetch(this.bot, supplies);
+        await this.adapter.make(this.bot, itemName, spots.length);
+        for (const spot of spots) {
+          await this.adapter.placeAt(this.bot, itemName, toVec3(spot), toVec3(d.params.center));
+          // Reported one by one, so a failure later on does not lose this chest
+          if (storageLabel) this.onChestsPlaced(storageLabel, [spot]);
+        }
+        break;
+      }
+
+      case 'smelt': {
+        const { furnace, input, fuel, chestPos } = d.params;
+        await this.adapter.fetch(this.bot, [...input, ...fuel]);
+        await this.adapter.smelt(this.bot, toVec3(furnace), input[0].itemName, fuel[0].itemName, total(input), total(fuel));
+        await this.adapter.depositAll(this.bot, toVec3(chestPos));
+        break;
+      }
+
+      case 'recover':
+        await this.adapter.recover(this.bot, toVec3(d.params.at));
         break;
 
       case 'collect_wood': {
@@ -197,16 +243,6 @@ export class TaskRunner {
       case 'craft':
         await this.adapter.craftItem(this.bot, d.params.itemName, d.params.count);
         break;
-
-      case 'build_storage': {
-        const { storageLabel, centerX, centerY, centerZ, chestCount } = d.params;
-        for (let i = 0; i < chestCount; i++) {
-          const pos = await this.adapter.placeChest(this.bot, centerX, centerY, centerZ);
-          // Reported one by one, so a failure later on does not lose this chest
-          this.onChestsPlaced?.(storageLabel, [{ x: pos.x, y: pos.y, z: pos.z }]);
-        }
-        break;
-      }
     }
   }
 
@@ -228,6 +264,14 @@ export class TaskRunner {
 
 export function toVec3(v: SerializedVec3): Vec3 {
   return new Vec3(v.x, v.y, v.z);
+}
+
+export function toSite({ center, mineSide }: SerializedSite): BaseSite {
+  return { center: toVec3(center), mineSide };
+}
+
+function total(supplies: Supply[]): number {
+  return supplies.reduce((sum, { count }) => sum + count, 0);
 }
 
 function sleep(ms: number): Promise<void> {

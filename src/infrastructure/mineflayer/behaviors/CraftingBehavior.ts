@@ -1,19 +1,24 @@
 import { Bot as MineflayerBot } from 'mineflayer';
+import { goals } from 'mineflayer-pathfinder';
 import type { Block } from 'prismarine-block';
 import { Bot } from '../../../domain/entities/Bot';
+import { tableSpot } from '../../../domain/value-objects/BasePlan';
 import { MetaStore } from '../BotMeta';
+import { siteNear } from '../sites';
 import { collectDrops } from './drops';
-import { sleep, throwIfCancelled, waitForPeace } from './navigation';
+import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { placeNearby } from './placement';
 
 const CONFIRM_TIMEOUT_MS = 2_000;
+/** Close enough to walk to the table of the base instead of placing another. */
+const SHARED_TABLE_RANGE = 24;
 
 type McData = { itemsByName: Record<string, { id: number } | undefined> };
 type Recipe = ReturnType<MineflayerBot['recipesFor']>[number];
 
 /**
- * Crafts items, handling the crafting table on its own: each bot carries one,
- * places it when a recipe needs it and takes it back afterwards.
+ * Crafts items, handling the crafting table on its own: uses the one of the
+ * base, or places the one it carries and takes it back afterwards.
  */
 export class CraftingBehavior {
   /** Crafts until the bot has `count` more of `itemName`. Throws if ingredients are missing. */
@@ -27,13 +32,18 @@ export class CraftingBehavior {
     if (!mfBot) throw new Error('Bot not connected');
 
     let table: Block | null = null;
+    let isShared = false;
     try {
       for (const { itemName, count } of orders) {
         const target = this.countOf(mfBot, itemName) + count;
         while (this.countOf(mfBot, itemName) < target) {
           await waitForPeace(mfBot);
           const inHand = this.recipeFor(mfBot, itemName, null);
-          if (!inHand && !table) table = await this.placeTable(mfBot);
+          if (!inHand && !table) {
+            table = await this.goToSharedTable(mfBot);
+            isShared = table !== null;
+            table ??= await this.placeTable(mfBot);
+          }
           const recipe = inHand ?? this.recipeFor(mfBot, itemName, table);
           if (!recipe) throw new Error(`Missing ingredients for ${itemName}`);
 
@@ -48,8 +58,16 @@ export class CraftingBehavior {
         }
       }
     } finally {
-      if (table) await this.takeTableBack(mfBot, table);
+      if (table && !isShared) await this.takeTableBack(mfBot, table);
     }
+  }
+
+  private async goToSharedTable(mfBot: MineflayerBot): Promise<Block | null> {
+    const site = siteNear(mfBot.entity.position, SHARED_TABLE_RANGE);
+    if (!site) return null;
+    const spot = tableSpot(site.center);
+    if (mfBot.blockAt(spot)?.name !== 'crafting_table') return null;
+    return await goTo(mfBot, new goals.GoalNear(spot.x, spot.y, spot.z, 2)) ? mfBot.blockAt(spot) : null;
   }
 
   private countOf(mfBot: MineflayerBot, itemName: string): number {

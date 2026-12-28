@@ -25,6 +25,18 @@ const RESERVES: Record<string, number> = {
   stick: 4,
 };
 
+export function isLog(name: string): boolean {
+  return /_(log|stem)$/.test(name);
+}
+
+export function isFuel(name: string): boolean {
+  return name === 'coal' || name === 'charcoal' || isLog(name);
+}
+
+export function isRawFood(name: string): boolean {
+  return EDIBLE.has(`cooked_${name}`);
+}
+
 export function isEdible(name: string): boolean {
   return EDIBLE.has(name);
 }

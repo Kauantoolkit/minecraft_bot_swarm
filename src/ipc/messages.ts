@@ -59,6 +59,20 @@ export interface BotWorkerData {
 export type Cargo = 'food' | 'materials';
 /** Why a haul failed when the chest had none of the cargo. */
 export const NOTHING_TO_CARRY = 'Nothing to carry';
+/** Water, lava or the end of the staircase: the mine has to go another way. */
+export const MINE_BLOCKED = 'The mine cannot go on this way';
+
+/** Something to take from a chest before starting a job. */
+export interface Supply {
+  chestPos: SerializedVec3;
+  itemName: string;
+  count: number;
+}
+
+export interface SerializedSite {
+  center: SerializedVec3;
+  mineSide: number;
+}
 
 export type TaskDescriptor =
   | { id: string; type: 'idle';         params: { durationMs?: number } }
@@ -70,19 +84,21 @@ export type TaskDescriptor =
   | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
   | { id: string; type: 'pack_chest';   params: Record<string, never> }
   | { id: string; type: 'mine';         params: { blockName: string; count: number; chestPos?: SerializedVec3 } }
-  | { id: string; type: 'dig_mine';     params: { base: SerializedVec3; /** Which staircase of the base. */ lane: number; count: number } }
+  | { id: string; type: 'dig_mine';     params: { site: SerializedSite; /** Which side of the staircase. */ lane: number; count: number } }
+  | { id: string; type: 'survey';       params: { near: SerializedVec3 } }
+  | { id: string; type: 'level_yard';   params: { site: SerializedSite; /** Starts from the other end, to meet whoever began first. */ fromEnd: boolean } }
+  | { id: string; type: 'inspect';      params: { chestPos: SerializedVec3 } }
+  | { id: string; type: 'make';         params: { itemName: string; count: number; supplies: Supply[]; /** Where the result goes, unless the bot keeps it. */ chestPos?: SerializedVec3 } }
+  | { id: string; type: 'place';        params: { itemName: string; spots: SerializedVec3[]; center: SerializedVec3; supplies: Supply[]; /** For chests: what to register them under. */ storageLabel?: string } }
+  | { id: string; type: 'smelt';        params: { furnace: SerializedVec3; input: Supply[]; fuel: Supply[]; chestPos: SerializedVec3 } }
+  | { id: string; type: 'recover';      params: { at: SerializedVec3 } }
   | { id: string; type: 'collect_wood'; params: { count: number; chestPos?: SerializedVec3 } }
   | { id: string; type: 'deposit';      params: { chestPos: SerializedVec3 } }
   | { id: string; type: 'haul';         params: { pickup: SerializedVec3; dropoff: SerializedVec3; cargo: Cargo; /** Fail instead of walking with nothing. */ required: boolean } }
   | { id: string; type: 'guard';      params: { x: number; y: number; z: number; radius: number } }
   | { id: string; type: 'farm';         params: { centerX: number; centerZ: number; radius: number } }
   | { id: string; type: 'explore';      params: { direction: 'north' | 'south' | 'east' | 'west' | 'auto' } }
-  | { id: string; type: 'craft';         params: { itemName: string; count: number } }
-  | { id: string; type: 'build_storage'; params: {
-      storageLabel: string;
-      centerX: number; centerY: number; centerZ: number;
-      chestCount: number;
-    } };
+  | { id: string; type: 'craft';         params: { itemName: string; count: number } };
 
 // ── Main → Worker messages ────────────────────────────────────────────────────
 
@@ -126,6 +142,7 @@ export type MainToWorkerMsg =
   // Intel pushed from Orchestrator to all workers
   | { type: 'RELATIONS';         relations: RelationshipData }
   | { type: 'WATCH_FOR';         usernames: string[] }
+  | { type: 'SITES';             sites: SerializedSite[] }
   | { type: 'PLAYER_SPOTTED';    target: string; position: SerializedVec3; reportedBy: string; /** The pack is in place: attack. */ strike: boolean }
 
   // Storage zone scan
@@ -148,4 +165,7 @@ export type WorkerToMainMsg =
   | { type: 'TERRAIN_SEEN';   cells: TerrainCell[] }
   | { type: 'CHAT_MSG';       username: string; message: string }
   | { type: 'CHESTS_PLACED';  label: string; positions: SerializedVec3[] }
+  | { type: 'CHEST_SEEN';     position: SerializedVec3; items: ItemSummary[]; usedSlots: number }
+  | { type: 'SITE_FOUND';     center: SerializedVec3 }
+  | { type: 'DIED';           position: SerializedVec3 }
   | { type: 'LOG';            level: 'info' | 'warn' | 'error'; message: string };

@@ -16,7 +16,13 @@ const TASKS = {
   collect_wood: 'Cortando madeira',
   deposit: 'Guardando no baú',
   haul: 'Levando carga entre bases',
-  build_storage: 'Montando o baú',
+  survey: 'Escolhendo o lugar da base',
+  level_yard: 'Aplanando o pátio',
+  inspect: 'Conferindo um baú',
+  make: 'Fabricando',
+  place: 'Montando a base',
+  smelt: 'Usando a fornalha',
+  recover: 'Buscando os itens de quem morreu',
 };
 
 /** Orders that last until "Parar". */

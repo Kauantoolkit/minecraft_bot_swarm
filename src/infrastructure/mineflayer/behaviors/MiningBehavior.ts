@@ -7,8 +7,10 @@ import { createMovements, createScaffoldMovements } from '../physics/PhysicsPatc
 import { isInventoryFull } from './StorageBehavior';
 import { collectDrops } from './drops';
 import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
-import { isSolid } from './placement';
-import { mineStep } from '../../../domain/value-objects/MineStairs';
+import { fillCell, isSolid } from './placement';
+import { isBuiltGround } from '../sites';
+import { BaseSite, MAX_STEPS, mineStep } from '../../../domain/value-objects/BasePlan';
+import { MINE_BLOCKED } from '../../../ipc/messages';
 
 /** Called by mining loops when the inventory is full. Implementations deposit to a chest. */
 export type DepositFn = (bot: Bot) => Promise<void>;
@@ -95,10 +97,9 @@ function isBlockAccessible(mfBot: MineflayerBot, pos: Vec3 | null): boolean {
   return false;
 }
 
-const MAX_STEPS = 300;
-/** Another staircase to try when one runs into water or lava, twice. The numbers in between are of other bots. */
-const SPARE_LANES = 2;
-const LANES_PER_BASE = 8;
+/** Worth leaving the staircase for, when this close to it. */
+const ORES = new Set(['iron_ore', 'deepslate_iron_ore', 'coal_ore', 'deepslate_coal_ore']);
+const ORE_RANGE = 6;
 
 /** Lava or water next to it would come in, and what the colony built stays where it is. */
 function isDangerousToOpen(mfBot: MineflayerBot, cell: Vec3): boolean {
@@ -153,7 +154,6 @@ export class MiningBehavior {
     username: string,
     pos: Vec3,
     expectedName: string,
-    mcData: ReturnType<typeof require>,
   ): Promise<boolean> {
     console.log(
       `[Mining] ${username}: indo até bloco "${expectedName}" em (${pos.x}, ${pos.y}, ${pos.z})`,
@@ -252,6 +252,7 @@ export class MiningBehavior {
       const block = mfBot.findBlock({
         matching: b => matchesAt(b, blockType.id, pos =>
           pos.y >= lowest
+          && (blockName !== 'stone' || !isBuiltGround(pos))
           && !failedPositions.has(`${pos.x},${pos.y},${pos.z}`)
           && !isBlockUnderwater(mfBot, pos)
           && !touchesLava(mfBot, pos)),
@@ -269,7 +270,7 @@ export class MiningBehavior {
         break;
       }
       if (blockName === 'stone' && lowest === -Infinity) lowest = block.position.y - 2;
-      const mined = await this.safeDig(mfBot, domainBot.username, block.position, blockName, mcData);
+      const mined = await this.safeDig(mfBot, domainBot.username, block.position, blockName);
       if (mined) {
         collected++;
         console.log(`[Mining] ${domainBot.username}: ${blockName} ${collected}/${count}`);
@@ -316,7 +317,7 @@ export class MiningBehavior {
 
     const tryDigAt = async (pos: Vec3): Promise<boolean> => {
       requireToolFor(mfBot, blockType);
-      const mined = await this.safeDig(mfBot, domainBot.username, pos, blockName, mcData);
+      const mined = await this.safeDig(mfBot, domainBot.username, pos, blockName);
       if (!mined) return false;
 
       collected++;
@@ -370,32 +371,41 @@ export class MiningBehavior {
   }
 
   /** Goes on with a staircase from where it was left, until `count` blocks are out. */
-  async digStairs(domainBot: Bot, base: Vec3, lane: number, count: number, onFull?: DepositFn): Promise<void> {
+  async digStairs(domainBot: Bot, site: BaseSite, lane: number, count: number): Promise<void> {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
 
-    let current = lane;
-    let spareLanes = SPARE_LANES;
     let dug = 0;
-    for (let index = 0; index < MAX_STEPS && dug < count; index++) {
-      const { feet, cells } = mineStep(base, current, index);
-      const above = index > 0 ? mineStep(base, current, index - 1).feet : null;
+    for (let index = 0; index < MAX_STEPS && dug < count && !isInventoryFull(mfBot); index++) {
+      const { feet, cells } = mineStep(site, lane, index);
+      const above = index > 0 ? mineStep(site, lane, index - 1).feet : null;
       if (cells.some(cell => !mfBot.blockAt(cell)) && above) await this.standAt(mfBot, above, feet);
       if (!cells.some(cell => isSolid(mfBot.blockAt(cell)))) continue;
 
-      if (cells.some(cell => isDangerousToOpen(mfBot, cell))) {
-        if (spareLanes-- === 0) throw new Error('No safe place for a mine');
-        current += LANES_PER_BASE;
-        index = -1;
-        continue;
-      }
-      if (onFull && isInventoryFull(mfBot)) await onFull(domainBot);
+      if (cells.some(cell => isDangerousToOpen(mfBot, cell))) throw new Error(MINE_BLOCKED);
       if (!await this.standAt(mfBot, above, feet)) throw new Error('Could not get to the mine');
       for (const cell of cells) dug += await this.clearCell(mfBot, cell);
+      // Over a cave the staircase needs a floor of its own
+      const floor = feet.offset(0, -1, 0);
+      if (!isSolid(mfBot.blockAt(floor))) await fillCell(mfBot, floor);
       await collectDrops(mfBot, feet, 3);
+      dug += await this.digOresAround(mfBot, domainBot.username, feet);
     }
     console.log(`[Mining] ${domainBot.username}: ${dug} blocks out of the mine`);
-    if (dug === 0) throw new Error('Nothing left to dig in the mine');
+    if (dug === 0) throw new Error(MINE_BLOCKED);
+  }
+
+  private async digOresAround(mfBot: MineflayerBot, username: string, feet: Vec3): Promise<number> {
+    const positions = mfBot.findBlocks({ matching: b => ORES.has(b.name), maxDistance: ORE_RANGE, count: 8, point: feet })
+      .filter(pos => !isBuiltGround(pos) && !isDangerousToOpen(mfBot, pos));
+    let dug = 0;
+    for (const pos of positions) {
+      const ore = mfBot.blockAt(pos);
+      if (!ore || !ORES.has(ore.name)) continue;
+      requireToolFor(mfBot, ore);
+      if (await this.safeDig(mfBot, username, pos, ore.name)) dug++;
+    }
+    return dug;
   }
 
   /** On the step above, or wherever it can get to the next one while there is no step yet. */
@@ -429,8 +439,6 @@ export class MiningBehavior {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return positions;
 
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mcData = require('minecraft-data')(mfBot.version);
     const missed: Vec3[] = [];
 
     for (const pos of positions) {
@@ -447,7 +455,7 @@ export class MiningBehavior {
       if (block && (block.boundingBox === 'empty' || !block.diggable)) continue;
 
       const isSafe = block && !touchesLava(mfBot, pos) && !isBlockUnderwater(mfBot, pos);
-      if (!isSafe || !await this.safeDig(mfBot, domainBot.username, pos, block.name, mcData)) missed.push(pos);
+      if (!isSafe || !await this.safeDig(mfBot, domainBot.username, pos, block.name)) missed.push(pos);
       await escapeWaterIfNeeded(mfBot, domainBot.username);
     }
     if (missed.length > 0) console.warn(`[Quarry] ${domainBot.username}: could not dig ${missed.length} of ${positions.length} blocks`);

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import type { SerializedVec3 } from '../ipc/messages';
+import { MINE_SIDES } from '../domain/value-objects/BasePlan';
+import type { SerializedSite, SerializedVec3 } from '../ipc/messages';
 
 /** What an outpost gathers. The main base has no trade: it does a bit of everything. */
 export type Trade = 'food' | 'stone' | 'wood';
@@ -21,6 +22,11 @@ export interface Base {
    * bot; an outpost, to send a load to the main base.
    */
   deliveries?: number;
+  /** Set once somebody chose the exact place. The center only moves before that. */
+  isPlanned?: boolean;
+  mineSide?: number;
+  /** Parts of the plan that are finished: yard, table, furnace, light. */
+  built?: string[];
 }
 
 interface SavedColony {
@@ -131,6 +137,35 @@ export class Colony {
 
   moveTo(botId: string, base: Base): void {
     this.homes.set(botId, base.label);
+    this.save();
+  }
+
+  plan(base: Base, center: SerializedVec3): void {
+    base.center = center;
+    base.isPlanned = true;
+    base.mineSide = 0;
+    base.built = [];
+    this.save();
+  }
+
+  /** The planned bases, for the bots to know what not to touch. */
+  sites(): SerializedSite[] {
+    return this.bases.filter(b => b.isPlanned).map(b => ({ center: b.center, mineSide: b.mineSide ?? 0 }));
+  }
+
+  finish(base: Base, part: string): void {
+    if (!base.built?.includes(part)) base.built = [...(base.built ?? []), part];
+    this.save();
+  }
+
+  /** Something that was there is gone, so it has to be made again. */
+  lose(base: Base, part: string): void {
+    base.built = base.built?.filter(p => p !== part);
+    this.save();
+  }
+
+  turnMine(base: Base): void {
+    base.mineSide = ((base.mineSide ?? 0) + 1) % MINE_SIDES;
     this.save();
   }
 
