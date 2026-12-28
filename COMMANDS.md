@@ -1,6 +1,8 @@
 # Minecraft Bot Swarm — Commands
 
-Commands can be sent via **console** (`swarm>` prompt) or **in-game chat** (only messages from `MASTER_USERNAME` are accepted).
+Commands can be sent via the **panel**, the **console** (`swarm>` prompt) or **in-game chat** (only messages from `MASTER_USERNAME` are accepted).
+
+A bot that receives a command leaves autonomous mode and goes back to it on its own later. Marking a player to be hunted is done in the panel.
 
 ---
 
@@ -49,7 +51,7 @@ Prefix any command with `@<target>` to send it to a subset of bots instead of al
 | Command | Description |
 |---|---|
 | `attack <player>` | All bots hit the player once |
-| `pvp <player> [player2 ...]` | Continuous mode — bots chase and attack the listed players. If a bot spots a target, it broadcasts the coordinates to all other bots so they can converge |
+| `pvp <player> [player2 ...]` | Continuous mode — each bot chases and attacks the listed players it can see, on its own. To hunt as a group, mark the player in the panel |
 | `attack-list [file]` | Same as `pvp` but reads targets from `targets.txt` (or a custom file) |
 | `guard <x> <y> <z> [radius]` | Bots go to position and attack any player that enters the radius (default: 10) |
 | `defend <player> [radius]` | **Bodyguard mode** — bots follow the player and attack any mob or hostile player that comes within radius of them (default: 6) |
@@ -69,7 +71,7 @@ Labels and positions persist between restarts in `storages.json`.
 | `store register <label> <x> <y> <z>` | Register (or update) a chest position under a label |
 | `store remove <label>` | Remove a registered storage |
 | `store list` | List all registered storages with coordinates |
-| `store deposit [label\|nearest]` | Bots navigate to the chest and deposit their full inventory (tools with durability are skipped). Omit label to use the nearest registered chest |
+| `store deposit <label>` | Bots navigate to the chest and deposit what they do not need: gear, some food and some building blocks stay with them |
 | `store withdraw <label> <item> [count]` | Bots navigate to the chest and withdraw the item (default count: 1) |
 
 **Examples:**
@@ -89,35 +91,21 @@ store withdraw base diamond_pickaxe
 |---|---|
 | `collect <block> [count]` | All bots mine the nearest blocks of that type (default count: 1) |
 | `collect <block> [count] --vein` | Same, but also mines all connected blocks of the same type (vein mining) |
-| `collect <block> [count] [--vein] --store <label>` | Same as above, but when inventory is almost full (<5 empty slots) the bot deposits to the given storage and resumes mining |
-| `quarry <x1> <y1> <z1> <x2> <y2> <z2>` | Mines every block in the defined cuboid, top-down, distributed among all bots |
-| `quarry <x1> <y1> <z1> <x2> <y2> <z2> --store <label>` | Same as quarry but auto-deposits when inventory is almost full |
 | `farm <centerX> <centerZ> [radius]` | Bots continuously harvest fully-grown crops and replant seeds within the area (default radius: 30). Runs until `stop` |
 
 **Examples:**
 ```
-collect diamond_ore 64 --store mine_output
-collect iron_ore 128 --vein --store base
-quarry 0 60 0 100 60 100 --store base
+collect oak_log 16
+collect iron_ore 32 --vein
 ```
+
+The console also accepts `quarry` and the `--store` option of `collect`, but neither reaches the bots yet.
 
 ### Block name examples
 ```
 stone, dirt, grass_block, oak_log, diamond_ore, deepslate_diamond_ore,
 iron_ore, coal_ore, gravel, sand, wheat, carrots, potatoes
 ```
-
----
-
-## Building
-
-| Command | Description |
-|---|---|
-| `build <file.schem> <x> <y> <z>` | Loads a Sponge Schematic v2 (`.schem`) and builds it at the given coordinates. Bots share a work queue — each takes the next pending block. If a bot is missing a block, it defers the task and auto-collects from nearby world blocks, then retries (up to 5 passes) |
-
-### Schematic format
-- Export from **WorldEdit** (`//schem save`) or **Litematica** (export as `.schem`)
-- Place the file in the project root or pass a relative path
 
 ---
 
@@ -145,7 +133,7 @@ diamond_sword, bow, shield, cooked_beef, bread, golden_apple
 
 ## Relationships
 
-Controls which players are attacked in `pvp`, `guard`, `defend`, and `bodyguard` modes. Saved automatically to `relationships.json`.
+Meant to control which players are attacked in `pvp`, `guard` and `defend <player>`. The lists are saved to `relationships.json`, but **they do not reach the bots yet**, so for now they change nothing.
 
 | Command | Description |
 |---|---|
@@ -189,7 +177,7 @@ group add builders SwarmBot_1 SwarmBot_2 SwarmBot_3
 group create fighters
 group add fighters SwarmBot_4 SwarmBot_5
 
-@builders build house.schem 0 64 0
+@builders collect oak_log 16
 @fighters defend 8
 ```
 
@@ -206,22 +194,6 @@ group add fighters SwarmBot_4 SwarmBot_5
 
 ---
 
-## Configuration (`.env`)
-
-| Variable | Default | Description |
-|---|---|---|
-| `MC_HOST` | `localhost` | Server IP or hostname |
-| `MC_PORT` | `25565` | Server port |
-| `MC_VERSION` | `1.20.1` | Minecraft version (`auto` for auto-detect) |
-| `BOT_COUNT` | `10` | Number of bots to spawn on startup |
-| `BOT_USERNAME_PREFIX` | `SwarmBot` | Bots will be named `SwarmBot_1`, `SwarmBot_2`, etc. |
-| `BOT_SPAWN_DELAY_MS` | `1500` | Delay between each bot connecting (ms) |
-| `CONNECTION_MODE` | `direct` | `direct` or `proxy` |
-| `PROXY_FILE` | `proxies.txt` | Path to SOCKS5 proxy list |
-| `MASTER_USERNAME` | `Herobrine` | Only this player's chat messages are treated as commands |
-
----
-
 ## Files
 
 | File | Purpose |
@@ -229,4 +201,4 @@ group add fighters SwarmBot_4 SwarmBot_5
 | `.env` | Runtime configuration |
 | `proxies.txt` | One `socks5://user:pass@host:port` per line |
 | `targets.txt` | One username per line — used by `attack-list` |
-| `*.schem` | Sponge v2 schematic files for the `build` command |
+| `colony.json` | Bases and where each bot lives, written while running |

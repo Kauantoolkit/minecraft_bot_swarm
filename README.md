@@ -1,107 +1,83 @@
 # Minecraft Bot Swarm
 
-Controlador de múltiplos bots headless para Minecraft. Cada bot roda em sua própria thread e obedece a comandos individuais, por grupo ou para o enxame inteiro — além de operar de forma autônoma através de um sistema de papéis.
+Uma colônia de bots de Minecraft que se vira sozinha. Eles entram num mundo novo sem nada, fazem ferramentas, procuram comida, passam a noite abrigados, fundam uma segunda base longe da primeira e caçam em grupo um jogador marcado pelo nome.
 
-Construído sobre Mineflayer, em TypeScript, com separação em camadas (domínio / aplicação / infraestrutura).
+![Painel da colônia: quatro bots atacam o jogador marcado, com as duas bases no mapa](docs/painel.png)
 
----
+Feito em TypeScript sobre Mineflayer. O Minecraft é o ambiente de teste; o assunto é concorrência e coordenação de agentes autônomos.
 
-## Por que é interessante
+## O que a colônia faz
 
-**Uma thread por bot.** Cada bot vive em um `Worker` isolado, se comunicando com o processo principal por mensagens tipadas (`src/ipc/messages.ts`). Um bot travado ou desconectado não bloqueia os outros — problema comum quando se roda dezenas de bots no mesmo event loop.
+- **Sobrevive.** Cada bot cuida primeiro de si: ferramentas de pedra, comida e abrigo cavado ao anoitecer. Depois trabalha para a base: madeira, pedra, caça e entregas no baú.
+- **Se espalha.** Quando uma base tem gente e suprimento de sobra, três bots partem de manhã com um baú na bagagem e fundam outra a uns 160 blocos. Se o lugar não serve, tentam outro.
+- **Caça em grupo.** Quem vê o jogador marcado avisa os outros. De dois a quatro bots cercam, esperam a ordem e atacam juntos. Bot ferido recua, e a caça é cancelada quando sobram poucos, quando o alvo some ou quando anoitece.
+- **Aceita ordens.** Pelo painel, pelo terminal ou pelo chat do jogo, para um bot, um grupo ou todos. Veja [COMMANDS.md](COMMANDS.md).
 
-**Orquestrador autônomo.** Além do controle manual, o `Orchestrator` mantém estado global da colônia e distribui papéis (`RoleSystem`) entre os bots disponíveis: quem minera, quem constrói, quem guarda, quem coleta.
+## Como funciona
 
-**Domínio isolado da biblioteca.** A camada de domínio não conhece o Mineflayer. O acesso passa pela interface `IBotAdapter`, com implementação em `MineflayerAdapter`. Trocar a biblioteca de controle não exigiria tocar em regra de negócio.
+**Uma thread por bot.** Cada bot roda num `Worker` próprio e conversa com o processo principal por mensagens tipadas (`src/ipc/messages.ts`). Calcular o caminho de um não trava os outros, e uma thread que cai é religada sem derrubar a colônia.
 
----
+**Um orquestrador.** A cada 2 segundos, o `Orchestrator` olha o estado de todos (vida, comida, inventário, posição, hora) e dá a próxima tarefa a quem está livre. Um comando manual tem prioridade: o bot obedece e volta ao automático depois.
 
-## Arquitetura
+**Falha faz parte.** Baú cheio, caminho impossível e lugar sem animais são registrados, e a decisão seguinte leva isso em conta.
 
 ```
-domain/
-  entities/Bot.ts                  entidade com estado e ciclo de vida
-  repositories/IBotRepository.ts   contrato de persistência
-  services/ISwarmService.ts        contrato de operações do enxame
-  value-objects/                   BotState, PlayerRelationship, ProxyConfig
-
-application/
-  BotManager.ts                    criação, conexão e reconexão dos bots
-  SwarmController.ts               operações sobre um, um grupo ou todos
-  CommandListener.ts               interpreta comandos vindos do jogo
-  BotGroupStore.ts                 agrupamento nomeado de bots
-  SwarmIntel.ts                    informação compartilhada entre bots
-
-orchestrator/
-  Orchestrator.ts                  laço autônomo da colônia
-  RoleSystem.ts                    atribuição dinâmica de papéis
-  GlobalState.ts                   estado compartilhado
-
-worker/
-  BotWorker.ts                     entrypoint da thread de cada bot
-  WorkerCommandAdapter.ts          adapta comandos para mensagens IPC
-
-infrastructure/
-  mineflayer/behaviors/            13 comportamentos (ver abaixo)
-  mineflayer/physics/PhysicsPatch  ajustes de física
-  network/                         provider de conexão e carga de proxies SOCKS
-  schematic/                       carregamento de schematic + fila de construção
-  mining/QuarryQueue.ts            fila de blocos para escavação
-  storage/StorageCache.ts          cache do conteúdo de baús
-  web/WebServer.ts                 painel de monitoramento
-  LogBuffer.ts                     buffer de logs para o painel
+src/
+  orchestrator/     decide: tarefas, papéis, bases (Colony), caça (Manhunt), mapa visto
+  worker/           a thread de cada bot e a ponte de mensagens com ela
+  tasks/            executa uma tarefa por vez, com cancelamento
+  infrastructure/
+    mineflayer/     o corpo do bot: andar, minerar, lutar, se abrigar, perseguir
+    web/            servidor do painel
+  application/      comandos do operador, grupos, conexão dos bots
+  domain/           regras sem dependência do jogo: o que carregar, quando é noite, formato do cerco
+public/             o painel, em HTML, CSS e JavaScript sem framework
 ```
 
-### Comportamentos
+## Painel
 
-`Movement` · `Combat` · `Defend` · `Guard` · `Avoid` · `Mining` · `Farm` · `Build` · `Crafting` · `Inventory` · `Storage` · `Explore`
+Abre em `http://localhost:3000`. O mapa é desenhado com o terreno que os bots já viram, nas cores do mapa do próprio jogo, e escurece quando anoitece lá. Mostra bases, baús, bots e o jogador marcado. Clique num bot para ver o que ele carrega e dar ordens.
 
-Construção lê arquivos schematic (`prismarine-nbt`) e enfileira os blocos, com múltiplas passadas para resolver dependências de colocação (até 5 passadas, com intervalo entre elas).
-
----
-
-## Stack
-
-| Item | Tecnologia |
-|------|------------|
-| Linguagem | TypeScript |
-| Controle dos bots | Mineflayer + mineflayer-pathfinder + baritone |
-| Concorrência | Worker Threads (nativo do Node) |
-| Formato de build | prismarine-nbt (schematics) |
-| Rede | socks-proxy-agent (modo proxy opcional) |
-| Painel | servidor HTTP próprio |
-
----
+O painel só responde nesta máquina e recusa pedidos vindos de outros sites, porque quem o acessa comanda os bots.
 
 ## Rodando
 
+Precisa de Node.js e de um servidor Java Edition que aceite contas offline (`online-mode=false`), já que os bots entram sem login.
+
 ```bash
 npm install
-cp .env.example .env    # configure host, porta e quantidade de bots
-npm run dev             # ts-node
-# ou
-npm run build && npm start
+cp .env.example .env    # endereço do servidor e quantidade de bots
+npm run build
+npm start
 ```
-
-### Configuração (`.env`)
 
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
-| `MC_HOST` | `localhost` | Host do servidor |
+| `MC_HOST` | `localhost` | Endereço do servidor |
 | `MC_PORT` | `25565` | Porta |
-| `MC_VERSION` | `auto` | Versão (auto negocia com o servidor) |
+| `MC_VERSION` | `auto` | Versão do jogo; `auto` negocia com o servidor |
 | `BOT_COUNT` | `10` | Quantidade de bots |
-| `BOT_USERNAME_PREFIX` | `SwarmBot` | Prefixo dos nomes |
-| `BOT_SPAWN_DELAY_MS` | `15` | Intervalo entre conexões |
-| `CONNECTION_MODE` | `direct` | `direct` ou `proxy` |
-| `PROXY_FILE` | `proxies.txt` | Lista de proxies SOCKS |
-| `MASTER_USERNAME` | `Herobrine` | Jogador autorizado a comandar |
+| `BOT_USERNAME_PREFIX` | `SwarmBot` | Início do nome dos bots |
+| `BOT_SPAWN_DELAY_MS` | `15` | Intervalo entre as conexões |
+| `CONNECTION_MODE` | `direct` | `direct` ou `proxy` (SOCKS5) |
+| `PROXY_FILE` | `proxies.txt` | Lista de proxies |
+| `MASTER_USERNAME` | `Herobrine` | Jogador que comanda pelo chat |
 | `WEB_PORT` | `3000` | Porta do painel |
 
-Comandos são enviados pelo chat do jogo pelo usuário definido em `MASTER_USERNAME`, e podem ter como alvo um bot, um grupo nomeado ou o enxame inteiro.
+## O que foi testado
 
----
+Com 6 bots num servidor vanilla 1.21.1 local, que juntos ocuparam cerca de 1,1 GB de memória:
 
-## Uso
+- Num mundo novo e sem comando manual, terminaram com duas bases de três bots, cada uma com seu baú, e amanheceram sem mortes. O servidor caiu no meio dessa noite, e o teste continuou do último save.
+- Num teste de caça com os bots já equipados, quatro derrubaram um jogador simulado que revidava, sem baixas, e outro que fugia, em cerca de dois minutos. Contra um com armadura de ferro e espada de diamante, venceram, mas perderam dois bots.
 
-Projeto pessoal para servidor próprio. Feito para explorar concorrência com worker threads e coordenação de agentes autônomos — o Minecraft é o ambiente de teste, não o objetivo.
+## Limites
+
+- Não há testes automatizados: as verificações acima foram feitas rodando.
+- A colônia para na idade da pedra. Não funde ferro nem planta por conta própria.
+- `quarry` ainda não funciona, e amigos e inimigos cadastrados ainda não mudam quem os bots atacam.
+- Modo proxy e mais de 6 bots não foram testados nesta versão.
+
+## Uso responsável
+
+Projeto pessoal para servidor próprio. Marque como alvo só quem topou jogar contra os bots.
