@@ -30,6 +30,7 @@ import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
 import { keepAfloat, watchBreath } from './behaviors/BreathBehavior';
 import { TravelBehavior } from './behaviors/TravelBehavior';
 import { breakFree } from './behaviors/breakFree';
+import { climbDownTree } from './behaviors/treetop';
 import { ChaseBehavior } from './behaviors/ChaseBehavior';
 import { WaterBehavior } from './behaviors/WaterBehavior';
 import { FortBehavior } from './behaviors/FortBehavior';
@@ -340,6 +341,12 @@ export class MineflayerAdapter implements IBotAdapter {
     const hasFound = await this.travelBehavior.scout(domainBot, heading, () => this.seesWood(domainBot));
     if (hasFound) await this.goToWood(domainBot);
     return hasFound;
+  }
+
+  /** Before anything else, for whoever is on top of a tall tree. */
+  async climbDownTree(domainBot: Bot): Promise<void> {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (mfBot?.entity) await climbDownTree(mfBot);
   }
 
   /** To the nearest trees in sight, which can be on the horizon. */

@@ -58,12 +58,13 @@ export class TaskRunner {
   }
 
   run(descriptor: TaskDescriptor): Promise<unknown> {
-    return this.occupy(descriptor.id, () => {
+    return this.occupy(descriptor.id, async () => {
       // A mode the operator left on (guard, follow...) would fight the task for the bot
       this.adapter.stopWork(this.bot);
       // The operator may have turned it off, and no task should run without it
       this.adapter.startDefend(this.bot, DEFEND_RADIUS);
       this.adapter.stayOutdoors(this.bot, !UNDERGROUND_TASKS.has(descriptor.type));
+      if (descriptor.type !== 'idle') await this.adapter.climbDownTree(this.bot);
       return this.execute(descriptor);
     });
   }
