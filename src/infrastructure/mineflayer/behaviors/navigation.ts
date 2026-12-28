@@ -43,7 +43,26 @@ export async function waitForPeace(mfBot: MineflayerBot): Promise<void> {
   }
   // Between two steps nothing else uses the hands, so a meal is not interrupted
   await runtimeOf(mfBot).eatIfNeeded?.();
+  await clearHead(mfBot);
   throwIfCancelled(mfBot);
+}
+
+/**
+ * Digs the block a buried bot has its head in (fallen gravel, a tunnel that closed).
+ * The pathfinder does not look at the cell it starts from, so it would keep
+ * trying to jump out through that block forever.
+ */
+async function clearHead(mfBot: MineflayerBot): Promise<void> {
+  const head = mfBot.blockAt(mfBot.entity.position.offset(0, 1, 0));
+  // Only full cubes: standing in a doorway or next to a fence is not being buried
+  const isFullCube = head?.shapes.length === 1 && head.shapes[0].every((side, i) => side === (i < 3 ? 0 : 1));
+  if (!head || !isFullCube || !mfBot.canDigBlock(head)) return;
+
+  mfBot.pathfinder.setGoal(null);
+  console.log(`[Navigation] ${mfBot.username}: buried in ${head.name}, digging out`);
+  const tool = mfBot.pathfinder.bestHarvestTool(head);
+  if (tool) await mfBot.equip(tool, 'hand').catch(() => {});
+  await mfBot.dig(head, true).catch(() => {});
 }
 
 type LegResult = 'reached' | 'noPath' | 'timeout' | 'combat' | 'cancelled';
