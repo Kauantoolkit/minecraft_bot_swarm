@@ -16,6 +16,7 @@ import { Bot } from '../domain/entities/Bot';
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { StorageBehavior } from '../infrastructure/mineflayer/behaviors/StorageBehavior';
 import { TaskRunner } from '../tasks/TaskRunner';
+import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 import type {
   BotWorkerData,
@@ -54,9 +55,18 @@ const domainBot = new Bot({
 });
 const adapter = new MineflayerAdapter();
 const storageBehavior = new StorageBehavior();
-const tasks = new TaskRunner(adapter, domainBot, (label, positions) => {
-  send({ type: 'CHESTS_PLACED', label, positions });
-});
+/** Players this bot has to report if it sees them. */
+let watchedFor: string[] = [];
+const intel = new SwarmIntel();
+let strikeOrdered = false;
+
+const tasks = new TaskRunner(
+  adapter,
+  domainBot,
+  (label, positions) => send({ type: 'CHESTS_PLACED', label, positions }),
+  intel,
+  () => strikeOrdered,
+);
 
 let readySent = false;
 let hasConnectedOnce = false;
@@ -194,6 +204,11 @@ function runCommand(fn: () => void): void {
 // Periodic state push even while offline so the main thread can react.
 setInterval(() => {
   send({ type: 'STATE_UPDATE', snapshot: snapshot() });
+  if (!domainBot.isOnline()) return;
+  for (const target of watchedFor) {
+    const at = adapter.locate(domainBot, target);
+    if (at) send({ type: 'PLAYER_SPOTTED', target, position: { x: at.x, y: at.y, z: at.z } });
+  }
 }, 1000);
 
 port.on('message', (msg: MainToWorkerMsg) => {
@@ -356,8 +371,13 @@ port.on('message', (msg: MainToWorkerMsg) => {
       // Stored locally for future use (e.g. guard exclusion lists)
       break;
 
+    case 'WATCH_FOR':
+      watchedFor = msg.usernames;
+      break;
+
     case 'PLAYER_SPOTTED':
-      // No-op for now — workers react to their own perception
+      strikeOrdered = msg.strike;
+      intel.report(msg.reportedBy, msg.target, new Vec3(msg.position.x, msg.position.y, msg.position.z));
       break;
 
     case 'CMD_SCAN_STORAGE':

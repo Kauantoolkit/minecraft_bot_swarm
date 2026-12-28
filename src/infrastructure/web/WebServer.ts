@@ -130,6 +130,8 @@ export class WebServer {
       phase: state.phase,
       storagePos: state.storagePos,
       bases: this.orchestrator.bases(),
+      targets: [...state.threats],
+      hunt: this.orchestrator.currentHunt(),
       bots,
       pausedIds,
     }));
@@ -150,9 +152,20 @@ export class WebServer {
           botId?: string;
           phase?: ColonyPhase;
           durationMs?: number;
+          username?: string;
         };
 
         switch (payload.action) {
+          case 'mark_target':
+            if (!payload.username || !this.orchestrator.addThreat(payload.username)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'username must be a player outside the swarm' }));
+              return;
+            }
+            break;
+          case 'unmark_target':
+            if (payload.username) this.orchestrator.removeThreat(payload.username);
+            break;
           case 'pause_all':
             this.orchestrator.disableAutonomous();
             break;

@@ -25,6 +25,7 @@ import { CraftingBehavior } from './behaviors/CraftingBehavior';
 import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
 import { watchBreath } from './behaviors/BreathBehavior';
 import { TravelBehavior } from './behaviors/TravelBehavior';
+import { ChaseBehavior } from './behaviors/ChaseBehavior';
 import { runtimeOf } from './behaviors/navigation';
 import { Vec3 } from 'vec3';
 import type { IBotAdapter } from './IBotAdapter';
@@ -47,6 +48,7 @@ export class MineflayerAdapter implements IBotAdapter {
     this.miningBehavior, this.craftingBehavior, this.inventoryBehavior,
   );
   private readonly travelBehavior    = new TravelBehavior();
+  private readonly chaseBehavior     = new ChaseBehavior();
 
   private getMeta(bot: Bot): BotMeta {
     return this.metaStore.get(bot);
@@ -145,7 +147,7 @@ export class MineflayerAdapter implements IBotAdapter {
       runtimeOf(mfBot).eatIfNeeded = eatIfNeeded;
       mfBot.on('health', () => {
         // For when no task is running; tasks eat between their own steps
-        const busy = runtimeOf(mfBot).inCombat || mfBot.targetDigBlock || mfBot.pathfinder.isMoving();
+        const busy = runtimeOf(mfBot).inCombat || runtimeOf(mfBot).hunting || mfBot.targetDigBlock || mfBot.pathfinder.isMoving();
         if (!busy) void eatIfNeeded();
       });
 
@@ -323,6 +325,16 @@ export class MineflayerAdapter implements IBotAdapter {
 
   travelTo(domainBot: Bot, destination: Vec3, radius: number): Promise<void> {
     return this.travelBehavior.travelTo(domainBot, destination, radius);
+  }
+
+  chase(domainBot: Bot, target: string, bearing: number, intel: SwarmIntel, mayStrike: () => boolean): Promise<void> {
+    return this.chaseBehavior.chase(domainBot, target, bearing, intel, mayStrike);
+  }
+
+  /** Where a player is, if this bot can see them from here. */
+  locate(domainBot: Bot, username: string): Vec3 | null {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    return mfBot?.players?.[username]?.entity?.position ?? null;
   }
 
   /** Makes the routine that is running give up at its next step. */

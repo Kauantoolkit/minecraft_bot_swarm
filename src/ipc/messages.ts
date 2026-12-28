@@ -49,6 +49,7 @@ export type TaskDescriptor =
   | { id: string; type: 'idle';         params: { durationMs?: number } }
   | { id: string; type: 'gear';         params: Record<string, never> }
   | { id: string; type: 'hunt';         params: { count: number; grounds: SerializedVec3; /** Try the food stored here first. */ chestPos?: SerializedVec3 } }
+  | { id: string; type: 'chase';        params: { target: string; /** Side of the target this bot takes, in radians. */ bearing: number } }
   | { id: string; type: 'shelter';      params: Record<string, never> }
   | { id: string; type: 'wander';       params: { home: SerializedVec3; radius: number } }
   | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
@@ -106,7 +107,8 @@ export type MainToWorkerMsg =
 
   // Intel pushed from Orchestrator to all workers
   | { type: 'SWARM_USERNAMES';   usernames: string[] }
-  | { type: 'PLAYER_SPOTTED';    target: string; position: SerializedVec3; reportedBy: string }
+  | { type: 'WATCH_FOR';         usernames: string[] }
+  | { type: 'PLAYER_SPOTTED';    target: string; position: SerializedVec3; reportedBy: string; /** The pack is in place: attack. */ strike: boolean }
 
   // Storage zone scan
   | { type: 'CMD_SCAN_STORAGE';  reqId: string; x: number; y: number; z: number; radius: number };

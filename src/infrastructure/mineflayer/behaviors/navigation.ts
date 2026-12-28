@@ -11,6 +11,8 @@ export interface BotRuntime {
   sheltered: boolean;
   /** Going up for air, which comes before anything else. */
   surfacing: boolean;
+  /** Fighting a player as part of a hunt: the hands are taken, no eating. */
+  hunting: boolean;
   cancelled: boolean;
   eatIfNeeded?: () => Promise<void>;
 }
@@ -20,7 +22,7 @@ const runtimes = new WeakMap<MineflayerBot, BotRuntime>();
 export function runtimeOf(mfBot: MineflayerBot): BotRuntime {
   let runtime = runtimes.get(mfBot);
   if (!runtime) {
-    runtime = { inCombat: false, sheltered: false, surfacing: false, cancelled: false };
+    runtime = { inCombat: false, sheltered: false, surfacing: false, hunting: false, cancelled: false };
     runtimes.set(mfBot, runtime);
   }
   return runtime;

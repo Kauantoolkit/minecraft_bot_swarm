@@ -1,6 +1,7 @@
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { Bot } from '../domain/entities/Bot';
 import { TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
+import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 
 const DEFEND_RADIUS = 12;
@@ -25,7 +26,10 @@ export class TaskRunner {
     private readonly adapter: MineflayerAdapter,
     private readonly bot: Bot,
     /** Called when a build_storage task places chests — main thread registers them. */
-    private readonly onChestsPlaced?: (label: string, positions: SerializedVec3[]) => void,
+    private readonly onChestsPlaced: (label: string, positions: SerializedVec3[]) => void,
+    /** What the rest of the swarm knows about the player being hunted. */
+    private readonly intel: SwarmIntel,
+    private readonly mayStrike: () => boolean,
   ) {}
 
   get currentTaskId(): string | null { return this._currentTaskId; }
@@ -107,6 +111,10 @@ export class TaskRunner {
           if (taken > 0) break;
         }
         await this.adapter.hunt(this.bot, d.params.count, toVec3(d.params.grounds));
+        break;
+
+      case 'chase':
+        await this.adapter.chase(this.bot, d.params.target, d.params.bearing, this.intel, this.mayStrike);
         break;
 
       case 'shelter':

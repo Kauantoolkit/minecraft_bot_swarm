@@ -16,6 +16,7 @@ import type {
   WorkerToMainMsg,
   BotSnapshot,
   TaskDescriptor,
+  SerializedVec3,
 } from '../ipc/messages';
 
 /**
@@ -374,6 +375,16 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
 
   cancelTask(botId: string): void {
     this.send(botId, { type: 'CANCEL_TASK' });
+  }
+
+  /** Tells every bot which players to report on sight. */
+  watchFor(usernames: string[]): void {
+    for (const botId of this.workers.keys()) this.send(botId, { type: 'WATCH_FOR', usernames });
+  }
+
+  /** Passes on where the hunted player is, and whether it is time to attack. */
+  relaySighting(botId: string, target: string, position: SerializedVec3, reportedBy: string, strike: boolean): void {
+    this.send(botId, { type: 'PLAYER_SPOTTED', target, position, reportedBy, strike });
   }
 
   /**

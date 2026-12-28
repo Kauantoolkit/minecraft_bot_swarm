@@ -25,7 +25,10 @@ export class SwarmIntel extends EventEmitter {
     const moved = !prev || position.distanceTo(prev.position) > 3;
     const expired = !prev || Date.now() - prev.timestamp > SIGHTING_TTL_MS;
 
-    if (!moved && !expired) return;
+    if (!moved && !expired) {
+      prev.timestamp = Date.now(); // standing still is not being out of sight
+      return;
+    }
 
     const sighting: PlayerSighting = {
       spottedBy,
@@ -37,7 +40,7 @@ export class SwarmIntel extends EventEmitter {
     this.sightings.set(targetUsername, sighting);
     this.emit('playerSpotted', sighting);
 
-    console.log(
+    if (expired) console.log(
       `[Intel] ${spottedBy} spotted ${targetUsername} @ ` +
       `(${Math.floor(position.x)}, ${Math.floor(position.y)}, ${Math.floor(position.z)})`,
     );

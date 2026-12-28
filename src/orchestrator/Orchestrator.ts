@@ -6,7 +6,10 @@ import {
   createGlobalState, applySnapshot,
 } from './GlobalState';
 import { Base, Colony, flatDistance, HOME_RANGE, MIN_BASE_SIZE, PARTY_SIZE } from './Colony';
+import { Manhunt } from './Manhunt';
 import { assignRoles, mineTargetForPhase } from './RoleSystem';
+import { SwarmIntel } from '../application/SwarmIntel';
+import { Vec3 } from 'vec3';
 import { countFood, countWhere, FOOD_RESERVE, hasStoneGear, surplusOf } from '../domain/value-objects/CarryPolicy';
 import { isNight } from '../domain/value-objects/DayCycle';
 import type { BotSnapshot, SerializedVec3, TaskDescriptor } from '../ipc/messages';
@@ -42,6 +45,8 @@ export class Orchestrator {
   private readonly paused = new Map<string, ReturnType<typeof setTimeout>>();
 
   private readonly colony = new Colony();
+  private readonly intel = new SwarmIntel();
+  private readonly manhunt = new Manhunt(this.state.threats, this.intel);
 
   /** Where somebody of each base last hunted with success. */
   private readonly huntingGrounds = new Map<string, SerializedVec3>();
@@ -85,15 +90,31 @@ export class Orchestrator {
       this.reviewArrival(botId);
       const task = this.activeTasks.get(botId);
       if (task?.type === 'deposit') this.chestMisses.delete(this.positionKey(task.params.chestPos));
+      if (task?.type === 'chase' && this.manhunt.assignmentOf(botId)) this.manhunt.reportKill();
     });
 
     adapter.on('task_failed', (botId: string, _taskId: string, error: string) => {
       console.warn(`[Orchestrator] ${botId} failed: ${error}`);
       const rec = this.state.bots.get(botId);
-      if (rec) { rec.taskStatus = 'idle'; rec.failCount++; }
+      if (rec) rec.taskStatus = 'idle';
+      if (this.activeTasks.get(botId)?.type === 'chase') {
+        this.manhunt.drop(botId);
+        return; // says nothing about how work is going at the base
+      }
+      if (rec) rec.failCount++;
       this.reviewChest(botId, error);
       this.reviewFounding(botId);
       if (error === 'No animals nearby') this.reviewHunt(botId, false);
+    });
+
+    adapter.on('player_spotted', (botId: string, target: string, position: SerializedVec3) => {
+      if (!this.state.threats.has(target)) return;
+      const spottedBy = this.state.bots.get(botId)?.username ?? botId;
+      this.intel.report(spottedBy, target, new Vec3(position.x, position.y, position.z));
+      if (this.manhunt.target !== target) return;
+      for (const hunter of this.manhunt.members()) {
+        this.adapter.relaySighting(hunter, target, position, spottedBy, this.manhunt.striking);
+      }
     });
 
     // When a bot disconnects, mark it idle and pause autonomous assignment
@@ -162,8 +183,25 @@ export class Orchestrator {
     return Array.from(this.paused.keys());
   }
 
-  addThreat(username: string): void { this.state.threats.add(username); }
+  /** Marks a player to be hunted on sight. Bots of the swarm cannot be marked. */
+  addThreat(username: string): boolean {
+    if (this.repository.findAll().some(bot => bot.username === username)) return false;
+    this.state.threats.add(username);
+    console.log(`[Orchestrator] ${username} is now a target`);
+    return true;
+  }
+
   removeThreat(username: string): void { this.state.threats.delete(username); }
+
+  /** The hunt going on, if any. */
+  currentHunt(): { target: string; striking: boolean; hunters: string[] } | null {
+    if (!this.manhunt.target) return null;
+    return {
+      target: this.manhunt.target,
+      striking: this.manhunt.striking,
+      hunters: this.manhunt.members().map(id => this.state.bots.get(id)?.username ?? id),
+    };
+  }
 
   getState(): Readonly<GlobalState> { return this.state; }
 
@@ -187,6 +225,12 @@ export class Orchestrator {
     if (!this.housePopulation()) return;
     for (const base of this.colony.list()) this.assignBaseRoles(base);
     this.reviewExpansion();
+    // Every time, because a worker that restarted no longer knows it
+    this.adapter.watchFor([...this.state.threats]);
+    this.manhunt.review(
+      Array.from(this.state.bots.values()).filter(rec => rec.base && !this.paused.has(rec.botId)),
+      rec => this.baseOf(rec).center,
+    );
 
     // Assign tasks to idle bots
     for (const bot of onlineBots) {
@@ -194,10 +238,11 @@ export class Orchestrator {
       if (!rec?.base) continue;
       if (this.paused.has(bot.id)) continue;
       if (rec.taskStatus === 'running') {
+        const current = this.activeTasks.get(bot.id)?.type;
         // Whatever a bot is doing at dusk, shelter comes first
-        if (isNight(rec.timeOfDay) && this.activeTasks.get(bot.id)?.type !== 'shelter') {
-          this.adapter.cancelTask(bot.id);
-        }
+        const lateForShelter = isNight(rec.timeOfDay) && current !== 'shelter';
+        const joinedOrLeftHunt = !isNight(rec.timeOfDay) && (current === 'chase') !== !!this.manhunt.assignmentOf(bot.id);
+        if (lateForShelter || joinedOrLeftHunt) this.adapter.cancelTask(bot.id);
         continue;
       }
 
@@ -394,6 +439,8 @@ export class Orchestrator {
     const home = base.center;
 
     if (isNight(rec.timeOfDay)) return { id, type: 'shelter', params: {} };
+    const hunt = this.manhunt.assignmentOf(rec.botId);
+    if (hunt) return { id, type: 'chase', params: hunt };
     if (rec.failCount >= MAX_FAILS) {
       // Whatever it is trying does not work here: go somewhere else and try again
       rec.failCount = 0;
