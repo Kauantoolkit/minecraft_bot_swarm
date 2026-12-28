@@ -327,28 +327,45 @@ export class SurvivalBehavior {
     }
     if (mfBot.entity.position.floored().y !== ground.y - SHELTER_DEPTH + 1) return null;
 
-    await this.closeOpenings(mfBot);
-    return isSolid(mfBot.blockAt(ground)) ? ground : null;
+    // Not only the roof: a hole with an open wall is no shelter
+    return await this.closeOpenings(mfBot) ? ground : null;
   }
 
-  /** Blocks everything a mob could come or shoot through, around the bot and above it. */
-  private async closeOpenings(mfBot: MineflayerBot): Promise<void> {
+  /** Everything a mob could come or shoot through, around the bot and above it. */
+  private openingsAround(mfBot: MineflayerBot): Vec3[] {
     const feet = mfBot.entity.position.floored();
-    const openings = [feet.offset(0, 2, 0)];
+    const cells = [feet.offset(0, 2, 0)];
     for (const height of [1, 0]) {
-      for (const side of SIDES) openings.push(feet.offset(side.x, height, side.z));
+      for (const side of SIDES) cells.push(feet.offset(side.x, height, side.z));
     }
-    for (const spot of openings) {
-      if (isSolid(mfBot.blockAt(spot))) continue;
-      const block = mfBot.inventory.items().find(i => SEAL_BLOCKS.includes(i.name) || i.name.endsWith('_planks'));
-      if (!block) return;
-      await mfBot.equip(block, 'hand');
-      for (const side of [...SIDES, new Vec3(0, -1, 0), new Vec3(0, 1, 0)]) {
-        const support = mfBot.blockAt(spot.plus(side));
-        if (!support || !isSolid(support)) continue;
-        await mfBot.placeBlock(support, side.scaled(-1)).catch(() => {});
-        if (isSolid(mfBot.blockAt(spot))) break;
-      }
+    return cells.filter(cell => !isSolid(mfBot.blockAt(cell)));
+  }
+
+  /** Closes the openings around the bot. Returns false when one of them stays open. */
+  private async closeOpenings(mfBot: MineflayerBot): Promise<boolean> {
+    for (const cell of this.openingsAround(mfBot)) await this.seal(mfBot, cell);
+
+    // A cave beside the bot has nothing to lean a block on: builds that wall up from the floor it stands on
+    const feet = mfBot.entity.position.floored();
+    for (const side of SIDES) {
+      const wall = [-1, 0, 1].map(height => feet.offset(side.x, height, side.z));
+      if (wall.slice(1).every(cell => isSolid(mfBot.blockAt(cell)))) continue;
+      for (const cell of wall) await this.seal(mfBot, cell);
+    }
+    return this.openingsAround(mfBot).length === 0;
+  }
+
+  /** Puts a block in the cell, against any solid neighbour. */
+  private async seal(mfBot: MineflayerBot, cell: Vec3): Promise<void> {
+    if (isSolid(mfBot.blockAt(cell))) return;
+    const block = mfBot.inventory.items().find(i => SEAL_BLOCKS.includes(i.name) || i.name.endsWith('_planks'));
+    if (!block) return;
+    await mfBot.equip(block, 'hand');
+    for (const side of [...SIDES, new Vec3(0, -1, 0), new Vec3(0, 1, 0)]) {
+      const support = mfBot.blockAt(cell.plus(side));
+      if (!support || !isSolid(support)) continue;
+      await mfBot.placeBlock(support, side.scaled(-1)).catch(() => {});
+      if (isSolid(mfBot.blockAt(cell))) return;
     }
   }
 
