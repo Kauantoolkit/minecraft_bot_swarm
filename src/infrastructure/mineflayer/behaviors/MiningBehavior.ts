@@ -110,6 +110,9 @@ const ORES = new Set(['iron_ore', 'deepslate_iron_ore', 'coal_ore', 'deepslate_c
 const ORE_RANGE = 6;
 /** Coal is everywhere on the way down, and stopping for all of it keeps the mine from the iron. */
 const COAL_PER_TRIP = 8;
+const LOOSE = /sand$|gravel$/;
+const FALLING_MS = 700;
+const MAX_FALLS = 12;
 
 /** Lava or water next to it would come in, and what the colony built stays where it is. */
 export function isDangerousToOpen(mfBot: MineflayerBot, cell: Vec3, isWaterFine = false): boolean {
@@ -416,7 +419,7 @@ export class MiningBehavior {
         continue;
       }
 
-      if (!await this.standAt(mfBot, above, feet)) {
+      if (!await this.standAt(mfBot, above, feet) && !await this.rejoin(mfBot, site, lane, index)) {
         const { x, y, z } = mfBot.entity.position.floored();
         console.warn(`[Mining] ${domainBot.username}: no way from (${x}, ${y}, ${z}) to step ${index} of lane ${lane}, ${feet}`);
         throw new Error('Could not get to the mine');
@@ -424,7 +427,7 @@ export class MiningBehavior {
       // Before opening it, or the water would already be in; and after, for what gravel left when it fell
       if (openingsAround(mfBot, cells, isOwn).length > 0) await shoreUp(mfBot, feet);
       sealed += await sealAround(mfBot, cells, isOwn);
-      for (const cell of cells) dug += await this.clearCell(mfBot, cell);
+      dug += await this.clearStep(mfBot, cells);
       sealed += await sealAround(mfBot, cells, isOwn);
       if (!isSolid(mfBot.blockAt(feet.offset(0, -1, 0)))) throw new Error('No blocks left to go on through the cave');
       await collectDrops(mfBot, feet, 3);
@@ -463,6 +466,37 @@ export class MiningBehavior {
       ? new goals.GoalBlock(above.x, above.y, above.z)
       : new goals.GoalNear(next.x, next.y + 1, next.z, 2);
     return goTo(mfBot, goal, 30_000 + mfBot.entity.position.distanceTo(next) * 600);
+  }
+
+  /**
+   * Back to the staircase from a dip next to it, where it went for an item. A
+   * path never digs what belongs to the base, but these steps are the work at hand.
+   */
+  private async rejoin(mfBot: MineflayerBot, site: BaseSite, lane: number, index: number): Promise<boolean> {
+    await sleep(FALLING_MS); // sand on its way down is in the way too
+    for (const step of [index - 2, index - 1, index]) {
+      if (step < 0) continue;
+      for (const cell of mineStep(site, lane, step).cells) {
+        const block = mfBot.blockAt(cell);
+        if (block && isSolid(block) && mfBot.canDigBlock(block) && !isDangerousToOpen(mfBot, cell)) await this.clearCell(mfBot, cell);
+      }
+    }
+    const above = index > 0 ? mineStep(site, lane, index - 1).feet : null;
+    return this.standAt(mfBot, above, mineStep(site, lane, index).feet);
+  }
+
+  /** Opens a step, from top to bottom. Under sand or gravel it only is open when nothing else comes down. */
+  private async clearStep(mfBot: MineflayerBot, cells: Vec3[]): Promise<number> {
+    const isLoose = () => LOOSE.test(mfBot.blockAt(cells[0].offset(0, 1, 0))?.name ?? '');
+    let removed = 0;
+    for (let round = 0; round < MAX_FALLS; round++) {
+      const mayFall = isLoose();
+      for (const cell of cells) removed += await this.clearCell(mfBot, cell);
+      if (!mayFall && !isLoose()) break;
+      await sleep(FALLING_MS);
+      if (!cells.some(cell => isSolid(mfBot.blockAt(cell)))) break;
+    }
+    return removed;
   }
 
   /** More than once, because gravel falls into the hole. Returns how many blocks came out. */
