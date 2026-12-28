@@ -31,6 +31,7 @@ import type {
  *   'task_complete'  (botId: string, taskId: string)
  *   'task_failed'    (botId: string, taskId: string, error: string, retryable: boolean)
  *   'player_spotted' (botId: string, target: string, position: SerializedVec3)
+ *   'terrain_seen'   (cells: TerrainCell[])
  *   'chat_msg'       (botId: string, username: string, message: string)
  *   'disconnected'   (botId: string, reason: string)
  */
@@ -164,6 +165,10 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
 
       case 'PLAYER_SPOTTED':
         this.emit('player_spotted', domainBot.id, msg.target, msg.position);
+        break;
+
+      case 'TERRAIN_SEEN':
+        this.emit('terrain_seen', msg.cells);
         break;
 
       case 'CHAT_MSG':

@@ -11,6 +11,14 @@ export interface ItemSummary {
   count: number;
 }
 
+/** Top block of one cell of the map. `x` and `z` count cells, not blocks. */
+export interface TerrainCell {
+  x: number;
+  z: number;
+  y: number;
+  block: string;
+}
+
 export type TaskStatus = 'idle' | 'running' | 'complete' | 'failed';
 
 export interface BotSnapshot {
@@ -124,6 +132,7 @@ export type WorkerToMainMsg =
   | { type: 'TASK_FAILED';    taskId: string; error: string; retryable: boolean }
   | { type: 'CMD_RESULT';     reqId: string; success: boolean; error?: string; value?: unknown }
   | { type: 'PLAYER_SPOTTED'; target: string; position: SerializedVec3 }
+  | { type: 'TERRAIN_SEEN';   cells: TerrainCell[] }
   | { type: 'CHAT_MSG';       username: string; message: string }
   | { type: 'CHESTS_PLACED';  label: string; positions: SerializedVec3[] }
   | { type: 'LOG';            level: 'info' | 'warn' | 'error'; message: string };

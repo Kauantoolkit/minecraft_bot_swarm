@@ -7,12 +7,13 @@ import {
 } from './GlobalState';
 import { Base, Colony, flatDistance, HOME_RANGE, MIN_BASE_SIZE, PARTY_SIZE } from './Colony';
 import { Manhunt } from './Manhunt';
+import { TerrainMap } from './TerrainMap';
 import { assignRoles, mineTargetForPhase } from './RoleSystem';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 import { countFood, countWhere, FOOD_RESERVE, hasStoneGear, surplusOf } from '../domain/value-objects/CarryPolicy';
 import { isNight } from '../domain/value-objects/DayCycle';
-import type { BotSnapshot, SerializedVec3, TaskDescriptor } from '../ipc/messages';
+import type { BotSnapshot, SerializedVec3, TaskDescriptor, TerrainCell } from '../ipc/messages';
 
 const TICK_MS    = 2_000;  // how often the Orchestrator wakes up
 const MAX_FAILS  = 3;      // look for resources elsewhere after N consecutive failures
@@ -44,6 +45,7 @@ export class Orchestrator {
   /** Bots whose autonomous assignment is suspended (manual override active). */
   private readonly paused = new Map<string, ReturnType<typeof setTimeout>>();
 
+  readonly terrain = new TerrainMap();
   private readonly colony = new Colony();
   private readonly intel = new SwarmIntel();
   private readonly manhunt = new Manhunt(this.state.threats, this.intel);
@@ -116,6 +118,8 @@ export class Orchestrator {
         this.adapter.relaySighting(hunter, target, position, spottedBy, this.manhunt.striking);
       }
     });
+
+    adapter.on('terrain_seen', (cells: TerrainCell[]) => this.terrain.add(cells));
 
     // When a bot disconnects, mark it idle and pause autonomous assignment
     // until it comes back online. This stops the Orchestrator from queueing
@@ -204,6 +208,24 @@ export class Orchestrator {
   }
 
   getState(): Readonly<GlobalState> { return this.state; }
+
+  isAutonomous(): boolean { return this.autonomousMode; }
+
+  /** What the orchestrator last told this bot to do. */
+  taskOf(botId: string): TaskDescriptor['type'] | null {
+    return this.activeTasks.get(botId)?.type ?? null;
+  }
+
+  /** Where the marked players were last seen. */
+  sightings(): Array<{ target: string; position: SerializedVec3; secondsAgo: number }> {
+    return this.intel.getAllSightings()
+      .filter(sighting => this.state.threats.has(sighting.targetUsername))
+      .map(({ targetUsername, position, timestamp }) => ({
+        target: targetUsername,
+        position: this.toBlockPos(position),
+        secondsAgo: Math.floor((Date.now() - timestamp) / 1000),
+      }));
+  }
 
   bases(): Array<{ label: string; center: SerializedVec3; reached: boolean; chests: SerializedVec3[]; members: string[] }> {
     return this.colony.list().map(base => ({

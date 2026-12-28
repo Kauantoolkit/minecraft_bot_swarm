@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Colônia de bots</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/dashboard.css">
+</head>
+<body>
+<main class="map">
+  <canvas id="map" tabindex="0" role="img" aria-label="Mapa do terreno já visto pelos bots, com bases, bots e jogador marcado"></canvas>
+  <p id="map-empty" class="map-empty">O mapa aparece quando o primeiro bot entrar no servidor.</p>
+  <div class="map-tools">
+    <button type="button" id="zoom-in" aria-label="Aproximar">+</button>
+    <button type="button" id="zoom-out" aria-label="Afastar">−</button>
+    <button type="button" id="fit" hidden>Ver tudo</button>
+  </div>
+  <p id="scale" class="scale"><span></span><b></b></p>
+</main>
+
+<aside class="side">
+  <header class="colony">
+    <h1>Colônia</h1>
+    <p id="clock"></p>
+    <button type="button" id="toggle-colony">Pausar colônia</button>
+  </header>
+
+  <p id="offline" class="notice" hidden>Sem resposta do programa dos bots. Confira se ele ainda está rodando.</p>
+
+  <section class="hunt">
+    <h2>Caça</h2>
+    <ul id="targets"></ul>
+    <form id="mark">
+      <label for="target-name">Nome do jogador</label>
+      <div class="field">
+        <input id="target-name" autocomplete="off" spellcheck="false" maxlength="16" required>
+        <button type="submit">Marcar alvo</button>
+      </div>
+      <p id="mark-result" role="status">Marque só quem topou ser caçado.</p>
+    </form>
+  </section>
+
+  <div id="bases"></div>
+
+  <details id="console">
+    <summary>Comandos e registro</summary>
+    <form id="command">
+      <label for="command-text">Comando</label>
+      <div class="field">
+        <input id="command-text" autocomplete="off" spellcheck="false" placeholder="@SwarmBot_1 collect oak_log 8" required>
+        <button type="submit">Enviar</button>
+      </div>
+      <p id="command-result" role="status"></p>
+    </form>
+    <ol id="log"></ol>
+  </details>
+</aside>
+<script type="module" src="/dashboard.js"></script>
+</body>
+</html>

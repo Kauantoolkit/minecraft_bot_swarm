@@ -15,6 +15,7 @@ import { SocksProxyAgent } from 'socks-proxy-agent';
 import { Bot } from '../domain/entities/Bot';
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { StorageBehavior } from '../infrastructure/mineflayer/behaviors/StorageBehavior';
+import { TerrainScout } from '../infrastructure/mineflayer/TerrainScout';
 import { TaskRunner } from '../tasks/TaskRunner';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
@@ -55,6 +56,7 @@ const domainBot = new Bot({
 });
 const adapter = new MineflayerAdapter();
 const storageBehavior = new StorageBehavior();
+const terrain = new TerrainScout();
 /** Players this bot has to report if it sees them. */
 let watchedFor: string[] = [];
 const intel = new SwarmIntel();
@@ -209,6 +211,8 @@ setInterval(() => {
     const at = adapter.locate(domainBot, target);
     if (at) send({ type: 'PLAYER_SPOTTED', target, position: { x: at.x, y: at.y, z: at.z } });
   }
+  const cells = terrain.scan(domainBot.handle as MineflayerBot);
+  if (cells.length > 0) send({ type: 'TERRAIN_SEEN', cells });
 }, 1000);
 
 port.on('message', (msg: MainToWorkerMsg) => {
