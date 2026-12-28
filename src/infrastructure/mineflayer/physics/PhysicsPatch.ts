@@ -21,6 +21,7 @@ import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { ts } from '../utils';
 import { isGate } from '../behaviors/gates';
+import { caveCheck } from '../surface';
 import { isBuiltGround, isGateSpot, isJumpOverMoat, isKeptFree, isMoat, isNearEntrance, isNextToMoat } from '../sites';
 
 // ─── Pure helpers ─────────────────────────────────────────────────────────────
@@ -97,6 +98,7 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
     const block = mcData.blocksByName[name];
     if (block) movements.liquids.add(block.id);
   }
+  const isInCave = caveCheck(mfBot);
   // Nobody goes down there, and whoever fell in has to be able to move
   const isInTheMoat = !!mfBot.entity && isMoat(mfBot.entity.position.floored());
   // The body floats, so a path under the surface can never be followed
@@ -104,6 +106,7 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
     (block.liquid && ['water', ...WATER_PLANTS].includes(mfBot.blockAt(block.position.offset(0, 1, 0), false)?.name ?? '') ? 30 : 0);
   (movements as unknown as { exclusionAreasStep: Array<typeof underwater> }).exclusionAreasStep.push(
     underwater, block => (!isInTheMoat && isMoat(block.position) ? FORBIDDEN : 0),
+    block => (block.position && isInCave(block.position) ? FORBIDDEN : 0),
     // Around the base, not along the edge of the moat
     block => (isNextToMoat(block.position) ? EDGE_COST : 0),
     // Brushing against one hurts, and the body is not in the middle of the path when it runs.

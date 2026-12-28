@@ -1,5 +1,6 @@
 import mineflayer, { Bot as MineflayerBot } from 'mineflayer';
 import { pathfinder } from 'mineflayer-pathfinder';
+import { stayOutdoors } from './surface';
 import type { BotView } from '../web/BotView';
 import type { Cargo, Supply } from '../../ipc/messages';
 import { Bot } from '../../domain/entities/Bot';
@@ -510,6 +511,12 @@ export class MineflayerAdapter implements IBotAdapter {
   locate(domainBot: Bot, username: string): Vec3 | null {
     const mfBot = domainBot.handle as MineflayerBot | null;
     return mfBot?.players?.[username]?.entity?.position ?? null;
+  }
+
+  /** Keeps the paths of the bot out of caves, for as long as the task has nothing to do down there. */
+  stayOutdoors(domainBot: Bot, isOn: boolean): void {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (mfBot) stayOutdoors(mfBot, isOn);
   }
 
   /** Makes the routine that is running give up at its next step. */

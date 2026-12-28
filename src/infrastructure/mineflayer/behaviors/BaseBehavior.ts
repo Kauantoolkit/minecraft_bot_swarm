@@ -3,8 +3,8 @@ import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { BaseSite, GROUNDS_RADIUS, isStairCell, YARD_HEIGHT, YARD_RADIUS } from '../../../domain/value-objects/BasePlan';
-import { isLog } from '../../../domain/value-objects/CarryPolicy';
 import { MetaStore } from '../BotMeta';
+import { Ground, groundAt, isOutdoors } from '../surface';
 import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { clearPlant, fillCell, isSolid } from './placement';
 
@@ -16,20 +16,16 @@ const TREE_COST = 3;
 const SMELT_MS = 10_000;
 const FIXTURES = /chest|crafting_table|furnace|torch/;
 
-interface Column { y: number; hasTree: boolean }
-
 /** Building a base: choosing the place, the yard, and what stands in it. */
 export class BaseBehavior {
   /** The flattest dry place around. Returns where the feet go in the middle of it. */
   survey(domainBot: Bot, near: Vec3, isExact: boolean): Vec3 | null {
     const mfBot = this.require(domainBot);
-    // Whoever picks a place on the map does not say how high it is
-    const height = isExact ? Math.floor(mfBot.entity.position.y) : near.y;
-    const columns = new Map<string, Column | null>();
-    const columnAt = (x: number, z: number): Column | null => {
+    const columns = new Map<string, Ground | null>();
+    const columnAt = (x: number, z: number): Ground | null => {
       const key = `${x},${z}`;
       let column = columns.get(key);
-      if (column === undefined) columns.set(key, column = this.surfaceAt(mfBot, x, height, z));
+      if (column === undefined) columns.set(key, column = this.landAt(mfBot, x, z));
       return column;
     };
 
@@ -37,7 +33,7 @@ export class BaseBehavior {
     for (let dx = -SURVEY_RADIUS; dx <= SURVEY_RADIUS; dx += SURVEY_STEP) {
       for (let dz = -SURVEY_RADIUS; dz <= SURVEY_RADIUS; dz += SURVEY_STEP) {
         const [x, z] = [near.x + dx, near.z + dz];
-        const area: Column[] = [];
+        const area: Ground[] = [];
         let isUsable = true;
         for (let ox = -FLAT_RADIUS; ox <= FLAT_RADIUS && isUsable; ox++) {
           for (let oz = -FLAT_RADIUS; oz <= FLAT_RADIUS && isUsable; oz++) {
@@ -58,16 +54,10 @@ export class BaseBehavior {
     return best.center;
   }
 
-  /** Height of the ground, looking through trees. Null for water or land not loaded. */
-  private surfaceAt(mfBot: MineflayerBot, x: number, nearY: number, z: number): Column | null {
-    let hasTree = false;
-    for (let y = nearY + 20; y >= nearY - 20; y--) {
-      const block = mfBot.blockAt(new Vec3(x, y, z));
-      if (!block || block.name === 'water' || block.name === 'lava') return null;
-      if (isLog(block.name)) { hasTree = true; continue; }
-      if (isSolid(block) && !block.name.endsWith('_leaves')) return { y, hasTree };
-    }
-    return null;
+  /** Null for water, land not loaded or the bottom of a chasm. */
+  private landAt(mfBot: MineflayerBot, x: number, z: number): Ground | null {
+    const ground = groundAt(mfBot, x, z);
+    return ground && !ground.isLiquid && isOutdoors(mfBot, new Vec3(x, ground.y, z), ground) ? ground : null;
   }
 
   /**

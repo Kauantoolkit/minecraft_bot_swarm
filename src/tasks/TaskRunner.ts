@@ -7,6 +7,10 @@ import { Vec3 } from 'vec3';
 
 export const DEFEND_RADIUS = 12;
 const SINGLE_PATH_RANGE = 48;
+/** The mine, the moat and the ways out of trouble. Nothing else is worth going into a cave for. */
+const UNDERGROUND_TASKS = new Set<TaskDescriptor['type']>([
+  'dig_mine', 'dig_moat', 'fit_moat', 'flood_moat', 'harvest_moat', 'keep_watch', 'shelter', 'break_free', 'chase',
+]);
 
 /**
  * Per-worker task executor.
@@ -59,12 +63,14 @@ export class TaskRunner {
       this.adapter.stopWork(this.bot);
       // The operator may have turned it off, and no task should run without it
       this.adapter.startDefend(this.bot, DEFEND_RADIUS);
+      this.adapter.stayOutdoors(this.bot, !UNDERGROUND_TASKS.has(descriptor.type));
       return this.execute(descriptor);
     });
   }
 
   /** Runs an operator command with the bot to itself, after the current task lets go. */
   runCommand<T>(command: () => Promise<T>): Promise<T> {
+    this.adapter.stayOutdoors(this.bot, false); // wherever the operator says
     return this.occupy(null, command);
   }
 

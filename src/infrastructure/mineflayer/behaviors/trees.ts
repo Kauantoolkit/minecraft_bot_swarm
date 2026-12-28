@@ -2,6 +2,7 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { countWhere, isLog } from '../../../domain/value-objects/CarryPolicy';
+import { isOutdoors } from '../surface';
 import { STEPS } from './placement';
 
 const AROUND = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
@@ -27,7 +28,8 @@ export function isTrunk(mfBot: MineflayerBot, log: Vec3): boolean {
   for (let height = 0; height < TRUNK_HEIGHT; height++) {
     const at = log.offset(0, height, 0);
     if (!isLog(nameAt(at)) && nameAt(at) !== 'air') return false;
-    if (AROUND.some(([x, y, z]) => nameAt(at.offset(x, y, z)).endsWith('_leaves'))) return true;
+    // Seen through the rock, from a cave or into one, it is no use to anybody
+    if (AROUND.some(([x, y, z]) => nameAt(at.offset(x, y, z)).endsWith('_leaves'))) return isOutdoors(mfBot, log);
   }
   return false;
 }
