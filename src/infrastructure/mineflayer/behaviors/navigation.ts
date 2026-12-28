@@ -17,6 +17,7 @@ export interface BotRuntime {
   prey?: string;
   cancelled: boolean;
   eatIfNeeded?: () => Promise<void>;
+  replacePickaxe?: () => Promise<void>;
 }
 
 const runtimes = new WeakMap<MineflayerBot, BotRuntime>();
@@ -47,6 +48,7 @@ export async function waitForPeace(mfBot: MineflayerBot): Promise<void> {
   }
   // Between two steps nothing else uses the hands, so a meal is not interrupted
   await runtimeOf(mfBot).eatIfNeeded?.();
+  await runtimeOf(mfBot).replacePickaxe?.();
   await clearHead(mfBot);
   throwIfCancelled(mfBot);
 }

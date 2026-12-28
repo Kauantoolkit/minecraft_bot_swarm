@@ -1,6 +1,7 @@
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { Bot } from '../domain/entities/Bot';
 import type { BaseSite } from '../domain/value-objects/BasePlan';
+import { isLog } from '../domain/value-objects/CarryPolicy';
 import { NOTHING_TO_CARRY, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
@@ -100,6 +101,13 @@ export class TaskRunner {
     });
   }
 
+  /** From wherever the bot is, which can be far from the base. */
+  private async collectSupplies(supplies: Supply[]): Promise<void> {
+    if (supplies.length === 0) return;
+    await this.approach(toVec3(supplies[0].chestPos));
+    await this.adapter.fetch(this.bot, supplies);
+  }
+
   private async execute(d: TaskDescriptor): Promise<void> {
     switch (d.type) {
       case 'idle':
@@ -107,6 +115,7 @@ export class TaskRunner {
         break;
 
       case 'gear':
+        await this.collectSupplies(d.params.supplies);
         await this.adapter.gearUp(this.bot);
         break;
 
@@ -136,6 +145,7 @@ export class TaskRunner {
         break;
 
       case 'pack_chest':
+        await this.collectSupplies(d.params.supplies);
         await this.adapter.packChest(this.bot);
         break;
 
@@ -249,7 +259,8 @@ export class TaskRunner {
   /** Chests of other bases are too far for a single path. */
   private async approach(chest: Vec3): Promise<void> {
     const { entity } = this.bot.handle as { entity: { position: Vec3 } };
-    if (entity.position.xzDistanceTo(chest) > SINGLE_PATH_RANGE) {
+    const isFarBelow = chest.y - entity.position.y > SINGLE_PATH_RANGE / 4;
+    if (isFarBelow || entity.position.xzDistanceTo(chest) > SINGLE_PATH_RANGE) {
       await this.adapter.travelTo(this.bot, chest, SINGLE_PATH_RANGE / 2);
     }
   }
@@ -258,7 +269,7 @@ export class TaskRunner {
     const mfBot = this.bot.handle as {
       findBlock(options: { matching: (b: { name: string }) => boolean; maxDistance: number }): { name: string } | null;
     };
-    return mfBot.findBlock({ matching: b => /_(log|stem)$/.test(b.name), maxDistance: 64 })?.name ?? null;
+    return mfBot.findBlock({ matching: b => isLog(b.name), maxDistance: 64 })?.name ?? null;
   }
 }
 

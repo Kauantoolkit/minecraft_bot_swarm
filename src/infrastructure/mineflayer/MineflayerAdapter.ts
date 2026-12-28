@@ -157,6 +157,7 @@ export class MineflayerAdapter implements IBotAdapter {
         if (mfBot.health > 0 && shouldEat) await this.eat(domainBot).catch(() => {});
       };
       runtimeOf(mfBot).eatIfNeeded = eatIfNeeded;
+      runtimeOf(mfBot).replacePickaxe = () => this.survivalBehavior.replacePickaxe(domainBot);
       mfBot.on('health', () => {
         // For when no task is running; tasks eat between their own steps
         const busy = runtimeOf(mfBot).inCombat || runtimeOf(mfBot).hunting || mfBot.targetDigBlock || mfBot.pathfinder.isMoving();

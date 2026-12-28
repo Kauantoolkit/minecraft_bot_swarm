@@ -22,11 +22,11 @@ const RESERVES: Record<string, number> = {
   chest: 1,
   dirt: 16,
   cobblestone: 16,
-  stick: 4,
+  stick: 8,
 };
 
 export function isLog(name: string): boolean {
-  return /_(log|stem)$/.test(name);
+  return /_log$|^(crimson|warped)_stem$/.test(name); // other stems are plants
 }
 
 export function isFuel(name: string): boolean {

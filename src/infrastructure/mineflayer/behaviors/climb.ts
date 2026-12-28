@@ -1,0 +1,77 @@
+import { Bot as MineflayerBot } from 'mineflayer';
+import { goals } from 'mineflayer-pathfinder';
+import { Vec3 } from 'vec3';
+import { isBuiltGround } from '../sites';
+import { isDangerousToOpen } from './MiningBehavior';
+import { goTo, waitForPeace } from './navigation';
+import { fillCell, isSolid } from './placement';
+
+const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
+const TREE = /_(leaves|log)$|mushroom/;
+const ROOF_HEIGHT = 48;
+const CLIMB_MS = 150_000;
+
+/** With ground overhead, and not just under a tree or a ledge. */
+export function isUnderground(mfBot: MineflayerBot): boolean {
+  const feet = mfBot.entity.position.floored();
+  let roof = 0;
+  for (let y = 2; y < ROOF_HEIGHT && roof < 3; y++) {
+    const block = mfBot.blockAt(feet.offset(0, y, 0));
+    if (block && isSolid(block) && !TREE.test(block.name)) roof++;
+  }
+  return roof >= 3;
+}
+
+/** On something the colony built, like the staircase of the mine, which already leads out. */
+export function isOnBuiltGround(mfBot: MineflayerBot): boolean {
+  const feet = mfBot.entity.position.floored();
+  return isBuiltGround(feet) || isBuiltGround(feet.offset(0, -1, 0));
+}
+
+/**
+ * Leaves a cave by digging a staircase up, towards a place. Looking for the
+ * natural way out takes longer than this, when there is one.
+ */
+export async function climbOut(mfBot: MineflayerBot, towards: Vec3): Promise<void> {
+  if (!isUnderground(mfBot) || isOnBuiltGround(mfBot)) return;
+  console.log(`[Navigation] ${mfBot.username}: digging a way out from y=${Math.floor(mfBot.entity.position.y)}`);
+
+  const deadline = Date.now() + CLIMB_MS;
+  let side: Vec3 | null = null;
+  while (Date.now() < deadline && isUnderground(mfBot) && !isOnBuiltGround(mfBot)) {
+    await waitForPeace(mfBot);
+    const feet = mfBot.entity.position.floored();
+    // The same way for as long as it works, or it would go up in circles
+    const options: Vec3[] = side ? [side] : [];
+    options.push(...SIDES.filter(s => s !== side)
+      .sort((a, b) => feet.plus(a).xzDistanceTo(towards) - feet.plus(b).xzDistanceTo(towards)));
+    side = null;
+    for (const option of options) {
+      if (!await stepUp(mfBot, feet, option)) continue;
+      side = option;
+      break;
+    }
+    if (!side) return; // water or lava all around
+  }
+}
+
+async function stepUp(mfBot: MineflayerBot, feet: Vec3, side: Vec3): Promise<boolean> {
+  const next = feet.plus(side).offset(0, 1, 0);
+  const cells = [feet.offset(0, 2, 0), next.offset(0, 1, 0), next];
+  if (cells.some(cell => isBuiltGround(cell) || isDangerousToOpen(mfBot, cell))) return false;
+
+  for (const cell of cells) {
+    // More than once, because gravel falls into the hole
+    for (let i = 0; i < 6 && isSolid(mfBot.blockAt(cell)); i++) {
+      const block = mfBot.blockAt(cell)!;
+      if (!mfBot.canDigBlock(block)) return false;
+      const tool = mfBot.pathfinder.bestHarvestTool(block);
+      if (tool) await mfBot.equip(tool, 'hand');
+      await mfBot.dig(block, true).catch(() => {});
+      await waitForPeace(mfBot);
+    }
+  }
+  const floor = next.offset(0, -1, 0);
+  if (!isSolid(mfBot.blockAt(floor)) && !await fillCell(mfBot, floor)) return false;
+  return goTo(mfBot, new goals.GoalBlock(next.x, next.y, next.z), 5_000);
+}

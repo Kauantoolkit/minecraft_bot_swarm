@@ -76,13 +76,13 @@ export interface SerializedSite {
 
 export type TaskDescriptor =
   | { id: string; type: 'idle';         params: { durationMs?: number } }
-  | { id: string; type: 'gear';         params: Record<string, never> }
+  | { id: string; type: 'gear';         params: { /** What the base already has for it. */ supplies: Supply[] } }
   | { id: string; type: 'hunt';         params: { count: number; grounds: SerializedVec3; /** Try the food stored here first. */ chestPos?: SerializedVec3 } }
   | { id: string; type: 'chase';        params: { target: string; /** Side of the target this bot takes, in radians. */ bearing: number } }
   | { id: string; type: 'shelter';      params: Record<string, never> }
   | { id: string; type: 'wander';       params: { home: SerializedVec3; radius: number } }
   | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
-  | { id: string; type: 'pack_chest';   params: Record<string, never> }
+  | { id: string; type: 'pack_chest';   params: { supplies: Supply[] } }
   | { id: string; type: 'mine';         params: { blockName: string; count: number; chestPos?: SerializedVec3 } }
   | { id: string; type: 'dig_mine';     params: { site: SerializedSite; /** Which side of the staircase. */ lane: number; count: number } }
   | { id: string; type: 'survey';       params: { near: SerializedVec3 } }

@@ -2,6 +2,7 @@ import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { MetaStore } from '../BotMeta';
+import { climbOut, isOnBuiltGround } from './climb';
 import { goTo } from './navigation';
 import { reachLand } from './land';
 
@@ -18,9 +19,20 @@ export class TravelBehavior {
     if (!mfBot?.entity) throw new Error('Bot not connected');
 
     const distance = () => mfBot.entity.position.xzDistanceTo(destination);
-    const deadline = Date.now() + 60_000 + distance() * 1_000;
+    const climb = Math.max(0, destination.y - mfBot.entity.position.y);
+    const deadline = Date.now() + 60_000 + distance() * 1_000 + climb * 3_000;
     let detour = 0;
+    if (isOnBuiltGround(mfBot)) {
+      // Deep in the mine: the staircase is the way, not a tunnel towards the place
+      await goTo(mfBot, new goals.GoalNear(destination.x, destination.y, destination.z, radius), 90_000);
+    }
+    // A path that only looks at the map leads into caves and gets lost there
+    const leaveCave = async () => {
+      if (destination.y > mfBot.entity.position.y + 6) await climbOut(mfBot, destination);
+    };
+    await leaveCave(); // even right under the place
     while (distance() > radius) {
+      await leaveCave();
       if (Date.now() > deadline) throw new Error(`Still ${Math.round(distance())} blocks away from the destination`);
       const from = mfBot.entity.position.clone();
       const heading = Math.atan2(destination.z - from.z, destination.x - from.x) + DETOURS[detour] * Math.PI * 2;

@@ -102,7 +102,7 @@ const ORES = new Set(['iron_ore', 'deepslate_iron_ore', 'coal_ore', 'deepslate_c
 const ORE_RANGE = 6;
 
 /** Lava or water next to it would come in, and what the colony built stays where it is. */
-function isDangerousToOpen(mfBot: MineflayerBot, cell: Vec3): boolean {
+export function isDangerousToOpen(mfBot: MineflayerBot, cell: Vec3): boolean {
   const isLiquid = (pos: Vec3) => ['water', 'lava'].includes(mfBot.blockAt(pos)?.name ?? '');
   const sides = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   return sides.some(([x, y, z]) => isLiquid(cell.offset(x, y, z)))

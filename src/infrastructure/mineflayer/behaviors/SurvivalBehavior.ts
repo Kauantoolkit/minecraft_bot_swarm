@@ -9,6 +9,7 @@ import { MetaStore } from '../BotMeta';
 import { CraftingBehavior } from './CraftingBehavior';
 import { InventoryBehavior } from './InventoryBehavior';
 import { MiningBehavior } from './MiningBehavior';
+import { climbOut } from './climb';
 import { collectDrops } from './drops';
 import { reachLand } from './land';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
@@ -27,6 +28,8 @@ const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec
 const HUNT_RANGE = 80;
 
 const DIG_IN_RANGE = 12;
+const SPARE_STICKS = 4; // two more pickaxes along the way
+const PICKAXE_RETRY_MS = 30_000;
 const STICKS: Record<string, number> = { torch: 1, iron_pickaxe: 2, iron_sword: 1 };
 const PLANKS: Record<string, number> = { chest: 8, crafting_table: 4 };
 const NEEDS_NO_TABLE = new Set(['torch', 'crafting_table']);
@@ -35,6 +38,8 @@ const planksOf = (log: string) => log.replace('stripped_', '').replace(/_(log|st
 
 /** What a bot needs to stay alive on its own: tools, food and a place to spend the night. */
 export class SurvivalBehavior {
+  private readonly nextPickaxeAt = new WeakMap<MineflayerBot, number>();
+
   constructor(
     private readonly mining: MiningBehavior,
     private readonly crafting: CraftingBehavior,
@@ -67,16 +72,31 @@ export class SurvivalBehavior {
       await this.mining.collect(domainBot, 'stone', stoneNeeded - this.count(mfBot, 'cobblestone'));
     }
 
-    const sticks = missing.reduce((total, t) => total + t.sticks, 0) - this.count(mfBot, 'stick');
+    const sticks = missing.reduce((total, t) => total + t.sticks, SPARE_STICKS) - this.count(mfBot, 'stick');
     const needsTable = this.count(mfBot, 'crafting_table') === 0;
     if (sticks > 0 || needsTable) {
-      await this.ensurePlanks(domainBot, (sticks > 0 ? 4 : 0) + (needsTable ? 4 : 0));
+      await this.ensurePlanks(domainBot, Math.ceil(Math.max(0, sticks) / 4) * 2 + (needsTable ? 4 : 0));
     }
     await this.crafting.craftAll(domainBot, [
       { itemName: 'stick', count: Math.max(0, sticks) },
       ...missing.map(t => ({ itemName: t.itemName, count: 1 })),
     ]);
     console.log(`[Survival] ${domainBot.username}: geared up`);
+  }
+
+  /**
+   * Makes another pickaxe on the spot when the last one broke. Without one the
+   * bot digs stone by hand, ten times slower, or stays in the hole it is in.
+   */
+  async replacePickaxe(domainBot: Bot): Promise<void> {
+    const mfBot = this.require(domainBot);
+    if (this.has(mfBot, name => name.endsWith('_pickaxe') && !name.startsWith('wooden_'))) return;
+    const canMake = this.count(mfBot, 'cobblestone') >= 3 && this.count(mfBot, 'stick') >= 2 && this.count(mfBot, 'crafting_table') > 0;
+    if (!canMake || Date.now() < (this.nextPickaxeAt.get(mfBot) ?? 0)) return;
+    // Set before crafting, which also waits between steps and would come back here
+    this.nextPickaxeAt.set(mfBot, Date.now() + PICKAXE_RETRY_MS);
+    await this.crafting.craft(domainBot, 'stone_pickaxe', 1).catch(err => this.rethrowIfCancelled(err));
+    console.log(`[Survival] ${domainBot.username}: replaced its pickaxe`);
   }
 
   /** Makes sure the bot carries a chest. */
@@ -136,6 +156,7 @@ export class SurvivalBehavior {
       const logs = Math.ceil((needed - potential(stock)) / 4);
       const preferred = wood ? this.nearestLog(mfBot, name => planksOf(name) === wood) : null;
       const target = preferred ?? this.nearestLog(mfBot, isLog);
+      await climbOut(mfBot, mfBot.entity.position);
       if (target) await this.mining.collect(domainBot, target, logs).catch(err => this.rethrowIfCancelled(err));
       else await this.wander(domainBot, mfBot.entity.position, 40);
     }
@@ -156,6 +177,7 @@ export class SurvivalBehavior {
     const mfBot = this.require(domainBot);
     const skipped = new Set<number>();
     const startedWith = countFood(mfBot.inventory.items());
+    await climbOut(mfBot, grounds); // no animals live in caves
 
     for (let trips = 0; trips < 3;) {
       throwIfCancelled(mfBot);
@@ -165,6 +187,7 @@ export class SurvivalBehavior {
         .filter(e => e.position.distanceTo(mfBot.entity.position) < HUNT_RANGE)
         .sort((a, b) => a.position.distanceTo(mfBot.entity.position) - b.position.distanceTo(mfBot.entity.position))[0];
       if (!prey) {
+        await climbOut(mfBot, grounds);
         const farFromGrounds = mfBot.entity.position.xzDistanceTo(grounds) > HUNT_RANGE;
         if (trips === 0 && farFromGrounds) {
           await goTo(mfBot, new goals.GoalNearXZ(grounds.x, grounds.z, 8), 60_000);
