@@ -5,7 +5,7 @@ import {
   GlobalState, BotRecord, ColonyPhase,
   createGlobalState, applySnapshot,
 } from './GlobalState';
-import { Base, Colony, flatDistance, HOME_RANGE, MIN_BASE_SIZE, PARTY_SIZE } from './Colony';
+import { Base, Colony, flatDistance, HOME_RANGE, MIN_BASE_SIZE, MIN_MOVING_SIZE, PARTY_SIZE } from './Colony';
 import { Manhunt } from './Manhunt';
 import { TerrainMap } from './TerrainMap';
 import { assignRoles, mineTargetForPhase } from './RoleSystem';
@@ -345,17 +345,26 @@ export class Orchestrator {
     return !base.reached || (!!rec.position && flatDistance(rec.position, base.center) > HOME_RANGE);
   }
 
-  /** A base with people to spare sends a group, in the morning, to found another one. */
+  /**
+   * In the morning, a base with people to spare sends a group to found another
+   * one, and the group of an outpost that is up and running leaves it for the
+   * next. The empty outposts stay, with their chests.
+   */
   private reviewExpansion(): void {
     this.packers.clear();
-    if (this.colony.list().some(base => !this.isSettled(base))) return; // one at a time
+    const inhabited = this.colony.list().filter(base => this.membersOf(base).length > 0);
+    if (inhabited.some(base => !this.isSettled(base))) return; // one at a time
 
-    for (const base of [...this.colony.list()]) {
-      const members = this.membersOf(base).filter(rec => rec.connected);
-      if (members.length < MIN_BASE_SIZE + PARTY_SIZE) continue;
+    for (const base of inhabited) {
+      const members = this.membersOf(base);
+      if (members.length === 1 && this.joinOthers(members[0], base, inhabited)) return;
+      const canSplit = members.length >= MIN_BASE_SIZE + PARTY_SIZE;
+      const canMoveOn = members.length >= MIN_MOVING_SIZE && this.colony.canBeLeft(base);
+      if (!canSplit && !canMoveOn) continue;
 
+      const partySize = canSplit ? PARTY_SIZE : members.length;
       const ready = members.filter(rec => this.isReadyToLeave(rec, base));
-      if (ready.length < PARTY_SIZE) continue;
+      if (ready.length < partySize) continue;
 
       const founder = ready.find(rec => countWhere(rec.inventory, name => name === 'chest') > 0);
       if (!founder) {
@@ -365,14 +374,26 @@ export class Orchestrator {
       const others = ready
         .filter(rec => rec !== founder)
         .sort((a, b) => countFood(b.inventory) - countFood(a.inventory))
-        .slice(0, PARTY_SIZE - 1);
+        .slice(0, partySize - 1);
       this.sendParty(base, [founder, ...others]);
       return;
     }
   }
 
+  /** Somebody left alone at an outpost moves in with the nearest group. */
+  private joinOthers(rec: BotRecord, base: Base, inhabited: Base[]): boolean {
+    const others = inhabited.filter(other => other !== base && this.membersOf(other).length >= MIN_MOVING_SIZE);
+    const next = this.colony.nearestTo(base.center, others);
+    if (!next || base === this.colony.list()[0] || !this.isReadyToLeave(rec, base)) return false;
+    this.colony.moveTo(rec.botId, next);
+    rec.base = next.label;
+    console.log(`[Orchestrator] ${rec.username} is alone at ${base.label} and moves to ${next.label}`);
+    return true;
+  }
+
   private isReadyToLeave(rec: BotRecord, base: Base): boolean {
-    return rec.timeOfDay < LAST_DEPARTURE
+    return rec.connected
+      && rec.timeOfDay < LAST_DEPARTURE
       && !this.paused.has(rec.botId)
       && !this.isAwayFrom(base, rec)
       && rec.health >= TRAVEL_HEALTH

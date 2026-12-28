@@ -16,6 +16,8 @@ export interface IBotAdapter {
   disconnect(bot: Bot): void;
   getMode(bot: Bot): string;
   positionOf(bot: Bot): Vec3 | null;
+  /** Starts the 3D view of what this bot sees. Returns its local port. */
+  openView(bot: Bot): Promise<number>;
 
   // Movement
   moveTo(bot: Bot, x: number, y: number, z: number): Promise<void>;

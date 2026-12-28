@@ -122,7 +122,9 @@ export type MainToWorkerMsg =
   | { type: 'PLAYER_SPOTTED';    target: string; position: SerializedVec3; reportedBy: string; /** The pack is in place: attack. */ strike: boolean }
 
   // Storage zone scan
-  | { type: 'CMD_SCAN_STORAGE';  reqId: string; x: number; y: number; z: number; radius: number };
+  | { type: 'CMD_SCAN_STORAGE';  reqId: string; x: number; y: number; z: number; radius: number }
+  // Not an order: the bot goes on with what it is doing
+  | { type: 'OPEN_VIEW';         reqId: string };
 
 // ── Worker → Main messages ────────────────────────────────────────────────────
 

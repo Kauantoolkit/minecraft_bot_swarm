@@ -11,6 +11,8 @@ export interface Base {
   failures: number;
   /** Places already tried for this base that did not work out. */
   rejected: SerializedVec3[];
+  /** When the group arrived (ms since epoch). */
+  reachedAt?: number;
 }
 
 interface SavedColony {
@@ -21,6 +23,10 @@ interface SavedColony {
 /** How many leave together, and how many must stay behind. */
 export const PARTY_SIZE = 3;
 export const MIN_BASE_SIZE = 3;
+/** A smaller group than this does not go further out on its own. */
+export const MIN_MOVING_SIZE = 2;
+/** How long a group works at an outpost before the next one: they arrive one day and leave another. */
+const MIN_STAY_MS = 8 * 60_000;
 /** Further than this, a bot is away from home and has to travel back. */
 export const HOME_RANGE = 110;
 
@@ -97,7 +103,18 @@ export class Colony {
   arrive(base: Base, position: SerializedVec3): void {
     base.center = position;
     base.reached = true;
+    base.reachedAt = Date.now();
     base.failures = 0;
+    this.save();
+  }
+
+  /** The first base is kept for good. The people of an outpost go on to the next one. */
+  canBeLeft(base: Base): boolean {
+    return base !== this.bases[0] && Date.now() - (base.reachedAt ?? 0) > MIN_STAY_MS;
+  }
+
+  moveTo(botId: string, base: Base): void {
+    this.homes.set(botId, base.label);
     this.save();
   }
 

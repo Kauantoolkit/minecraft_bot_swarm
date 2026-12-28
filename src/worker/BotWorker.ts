@@ -377,6 +377,12 @@ port.on('message', (msg: MainToWorkerMsg) => {
       tasks.cancel();
       break;
 
+    case 'OPEN_VIEW':
+      adapter.openView(domainBot)
+        .then(value => send({ type: 'CMD_RESULT', reqId: msg.reqId, success: true, value }))
+        .catch((e: Error) => send({ type: 'CMD_RESULT', reqId: msg.reqId, success: false, error: e.message }));
+      break;
+
     // Intel
     case 'RELATIONS':
       adapter.shareRelations(msg.relations);

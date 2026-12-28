@@ -6,6 +6,7 @@ import { SwarmController } from '../../application/SwarmController';
 import { IBotAdapter } from '../mineflayer/IBotAdapter';
 import { CELL_SIZE } from '../mineflayer/TerrainScout';
 import { recent as recentLogs } from '../LogBuffer';
+import { isLocalRequest } from './localRequest';
 import type { Orchestrator } from '../../orchestrator/Orchestrator';
 import type { ColonyPhase } from '../../orchestrator/GlobalState';
 
@@ -16,7 +17,6 @@ const PAGES: Record<string, { file: string; type: string }> = {
   '/dashboard.js':  { file: 'dashboard.js',  type: 'text/javascript; charset=utf-8' },
   '/map.js':        { file: 'map.js',        type: 'text/javascript; charset=utf-8' },
 };
-const LOCAL_HOST = /^(localhost|127\.0\.0\.1)(:\d+)?$/;
 const PLAYER_NAME = /^\w{1,16}$/;
 
 /**
@@ -61,7 +61,7 @@ export class WebServer {
   // ─── Router ───────────────────────────────────────────────────────────────
 
   private handle(req: http.IncomingMessage, res: http.ServerResponse): void {
-    if (!this.isLocal(req)) return this.json(res, 403, { error: 'This panel only answers to its own page' });
+    if (!isLocalRequest(req)) return this.json(res, 403, { error: 'This panel only answers to its own page' });
 
     const url = new URL(req.url ?? '/', 'http://localhost');
     const route = `${req.method ?? 'GET'} ${url.pathname}`;
@@ -72,18 +72,13 @@ export class WebServer {
     if (route === 'GET /api/map')      return this.apiMap(res, this.count(url, 'from', 0));
     if (route === 'POST /api/command') return this.readBody(req, res, body => this.apiCommand(res, body));
     if (route === 'POST /api/orch')    return this.readBody(req, res, body => this.apiOrchPost(res, body));
+    if (route === 'POST /api/view')    return this.readBody(req, res, body => this.apiView(res, body));
 
     const page = req.method === 'GET' ? PAGES[url.pathname] : undefined;
     if (!page) return this.json(res, 404, { error: 'Not found' });
     const content = fs.readFileSync(path.join(PUBLIC_DIR, page.file));
     res.writeHead(200, { 'Content-Type': page.type, 'Cache-Control': 'no-cache' });
     res.end(content);
-  }
-
-  private isLocal(req: http.IncomingMessage): boolean {
-    const host = req.headers.host ?? '';
-    const origin = req.headers.origin;
-    return LOCAL_HOST.test(host) && (!origin || origin === `http://${host}`);
   }
 
   private count(url: URL, name: string, fallback: number): number {
@@ -199,6 +194,15 @@ export class WebServer {
         return this.json(res, 400, { error: `Unknown action: ${action}` });
     }
     this.json(res, 200, { ok: true });
+  }
+
+  /** Starts the 3D view of a bot and says in which port it is. */
+  private apiView(res: http.ServerResponse, body: Record<string, unknown>): void {
+    const bot = this.repository.findAll().find(b => b.id === body.botId);
+    if (!bot) return this.json(res, 400, { error: 'Unknown bot' });
+    this.adapter.openView(bot)
+      .then(port => this.json(res, 200, { port }))
+      .catch((err: Error) => this.json(res, 503, { error: err.message }));
   }
 
   private apiCommand(res: http.ServerResponse, body: Record<string, unknown>): void {

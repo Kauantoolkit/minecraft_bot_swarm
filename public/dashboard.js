@@ -17,6 +17,13 @@ const TASKS = {
   build_storage: 'Montando o baú',
 };
 
+/** Orders that last until "Parar". */
+const ORDERS = {
+  guard: 'De guarda',
+  bodyguard: 'Protegendo um jogador',
+  pvp: 'Atacando quem foi mandado',
+};
+
 const $ = id => document.getElementById(id);
 const map = new ColonyMap($('map'), showView);
 let selected = null;
@@ -99,7 +106,9 @@ function showClock({ timeOfDay, bots }) {
 function doing(bot) {
   if (!bot.connected) return 'Desconectado';
   if (bot.health <= 0) return 'Morreu, renascendo';
-  if (bot.paused || !autonomous) return bot.taskStatus === 'running' ? 'Terminando a tarefa' : 'Esperando ordem';
+  const order = ORDERS[bot.mode.split(/[:+]/)[0]];
+  if (bot.paused && order) return order;
+  if (bot.paused || !autonomous) return bot.taskStatus === 'running' ? 'Terminando a tarefa' : 'Fora do automático';
   return TASKS[bot.task] ?? 'Decidindo o que fazer';
 }
 
@@ -114,7 +123,8 @@ function updateBase(section, base) {
   section.style.setProperty('--dye', base.color);
   setText(title, base.title);
   const chests = base.chests.length ? plural(base.chests.length, 'baú', 'baús') : 'ainda sem baú';
-  setText(summary, base.reached ? `${plural(base.bots.length, 'bot', 'bots')}, ${chests}` : 'Grupo a caminho para fundar');
+  const people = base.bots.length ? plural(base.bots.length, 'bot', 'bots') : 'Ninguém mora aqui agora';
+  setText(summary, base.reached ? `${people}, ${chests}` : 'Grupo a caminho para fundar');
   syncList(list, base.bots, bot => bot.id, createBot, updateBot);
 }
 
@@ -149,6 +159,7 @@ function createBot(bot) {
     actions.append(button);
     return button;
   };
+  act('Ver em 3D', () => watch(row.bot));
   row.toggle = act('', () => post('/api/orch', { action: row.bot.paused ? 'resume_bot' : 'pause_bot', botId: bot.id }));
   act('Cortar madeira', () => command(`@${bot.username} collect oak_log 8`));
   act('Explorar', () => command(`@${bot.username} explore auto`));
@@ -173,6 +184,56 @@ function updateBot(row, bot) {
   setText(detail.children[0], bot.position ? `Em ${place(bot.position)}` : 'Sem posição');
   setText(detail.children[1], items ? `Carrega ${items}` : 'Não carrega nada');
   setText(row.toggle, bot.paused ? 'Voltar ao automático' : 'Pausar por 5 min');
+}
+
+// ── 3D view ─────────────────────────────────────────────────────────────────
+
+/** Which bot is on screen in 3D, and from where. */
+let watching = null;
+
+async function watch(bot, mode = 'eyes') {
+  watching = { id: bot.id, name: bot.username, mode, connected: true };
+  $('view').hidden = false;
+  setText($('view-name'), bot.username);
+  $('view-eyes').setAttribute('aria-pressed', String(mode === 'eyes'));
+  $('view-around').setAttribute('aria-pressed', String(mode === 'around'));
+  setText($('view-status'), 'Abrindo a visão…');
+  const current = watching;
+  try {
+    const response = await fetch('/api/view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botId: bot.id }),
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    const { port } = await response.json();
+    if (watching !== current) return; // closed or changed meanwhile
+    // The address only changes from one bot or mode to another, and a new camera is wanted anyway
+    $('view-frame').src = `http://${location.hostname}:${port}/${mode}/?${Date.now()}`;
+    setText($('view-status'), 'O terreno leva uns 10 segundos para aparecer.');
+    setTimeout(() => {
+      if (watching !== current || !current.connected) return;
+      setText($('view-status'), mode === 'around' ? 'Arraste para girar. "De fora" de novo volta a câmera para o bot.' : '');
+    }, 12_000);
+  } catch (error) {
+    console.error(error);
+    if (watching === current) setText($('view-status'), 'Não abriu. O bot pode ter saído do servidor.');
+  }
+}
+
+function stopWatching() {
+  watching = null;
+  $('view').hidden = true;
+  $('view-frame').src = 'about:blank';
+}
+
+/** The view ends when the bot leaves the server, and comes back with it. */
+function reviewWatching(bots) {
+  const bot = watching && bots.find(b => b.id === watching.id);
+  if (!bot || bot.connected === watching.connected) return;
+  watching.connected = bot.connected;
+  if (bot.connected) void watch(bot, watching.mode);
+  else setText($('view-status'), 'O bot saiu do servidor. A visão volta com ele.');
 }
 
 // ── Hunt ────────────────────────────────────────────────────────────────────
@@ -213,6 +274,7 @@ function show(colony) {
   const colorOf = bot => bases.find(base => base.label === bot.base)?.color ?? '#fff';
 
   showClock(colony);
+  reviewWatching(bots);
   setText($('toggle-colony'), autonomous ? 'Pausar colônia' : 'Retomar colônia');
   syncList($('bases'), bases, base => base.label, createBase, updateBase);
   syncList($('targets'), colony.targets, name => name, createTarget,
@@ -289,6 +351,9 @@ async function tick() {
 $('zoom-in').addEventListener('click', () => map.zoomBy(1.4));
 $('zoom-out').addEventListener('click', () => map.zoomBy(1 / 1.4));
 $('fit').addEventListener('click', () => map.followAll());
+$('view-eyes').addEventListener('click', () => watch({ id: watching.id, username: watching.name }, 'eyes'));
+$('view-around').addEventListener('click', () => watch({ id: watching.id, username: watching.name }, 'around'));
+$('view-close').addEventListener('click', stopWatching);
 $('console').addEventListener('toggle', () => void refresh());
 
 $('toggle-colony').addEventListener('click', async () => {

@@ -1,5 +1,6 @@
 import mineflayer, { Bot as MineflayerBot } from 'mineflayer';
 import { pathfinder } from 'mineflayer-pathfinder';
+import type { BotView } from '../web/BotView';
 import { Bot } from '../../domain/entities/Bot';
 import { BotState } from '../../domain/value-objects/BotState';
 import { ConnectionOptions } from '../network/NetworkProvider';
@@ -49,6 +50,7 @@ export class MineflayerAdapter implements IBotAdapter {
   );
   private readonly travelBehavior    = new TravelBehavior();
   private readonly chaseBehavior     = new ChaseBehavior();
+  private readonly views             = new Map<string, BotView>();
 
   private getMeta(bot: Bot): BotMeta {
     return this.metaStore.get(bot);
@@ -336,6 +338,18 @@ export class MineflayerAdapter implements IBotAdapter {
 
   chase(domainBot: Bot, target: string, bearing: number, intel: SwarmIntel, mayStrike: () => boolean): Promise<void> {
     return this.chaseBehavior.chase(domainBot, target, bearing, intel, mayStrike);
+  }
+
+  async openView(domainBot: Bot): Promise<number> {
+    if (!domainBot.isOnline()) throw new Error('bot offline');
+    let view = this.views.get(domainBot.id);
+    if (!view) {
+      // Loaded only now: it is heavy, and most of the time nobody is watching
+      const { BotView } = await import('../web/BotView');
+      view = new BotView(() => domainBot.handle as MineflayerBot | null);
+      this.views.set(domainBot.id, view);
+    }
+    return view.open();
   }
 
   positionOf(domainBot: Bot): Vec3 | null {

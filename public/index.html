@@ -17,6 +17,16 @@
     <button type="button" id="fit" hidden>Ver tudo</button>
   </div>
   <p id="scale" class="scale"><span></span><b></b></p>
+  <section id="view" class="view" aria-label="Visão em 3D" hidden>
+    <header>
+      <h2 id="view-name"></h2>
+      <button type="button" id="view-eyes" aria-pressed="true">Pelos olhos dele</button>
+      <button type="button" id="view-around" aria-pressed="false">De fora</button>
+      <button type="button" id="view-close">Voltar ao mapa</button>
+    </header>
+    <iframe id="view-frame" title="O que o bot vê"></iframe>
+    <p id="view-status" role="status"></p>
+  </section>
 </main>
 
 <aside class="side">

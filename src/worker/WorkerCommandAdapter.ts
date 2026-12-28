@@ -213,6 +213,10 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
     return position ? new Vec3(position.x, position.y, position.z) : null;
   }
 
+  openView(bot: Bot): Promise<number> {
+    return this.sendAsync<number>(bot.id, reqId => ({ type: 'OPEN_VIEW', reqId }));
+  }
+
   getSnapshot(botId: string): BotSnapshot | undefined {
     return this.snapshots.get(botId);
   }

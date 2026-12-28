@@ -9,7 +9,7 @@ Feito em TypeScript sobre Mineflayer. O Minecraft é o ambiente de teste; o assu
 ## O que a colônia faz
 
 - **Sobrevive.** Cada bot cuida primeiro de si: ferramentas de pedra, comida e abrigo cavado ao anoitecer. Depois trabalha para a base: madeira, pedra, caça e entregas no baú.
-- **Se espalha.** Quando uma base tem gente e suprimento de sobra, três bots partem de manhã com um baú na bagagem e fundam outra a uns 160 blocos. Se o lugar não serve, tentam outro.
+- **Se espalha.** Quando uma base tem gente e suprimento de sobra, três bots partem de manhã com um baú na bagagem e fundam outra a uns 160 blocos. Depois que ela tem baú e o grupo tem comida e ferramentas, ele segue numa das manhãs seguintes para fundar a próxima. A primeira base continua habitada. Se o lugar não serve, tentam outro.
 - **Caça em grupo.** Quem vê o jogador marcado avisa os outros. De dois a quatro bots cercam, esperam a ordem e atacam juntos. Bot ferido recua, e a caça é cancelada quando sobram poucos, quando o alvo some ou quando anoitece.
 - **Aceita ordens.** Pelo painel, pelo terminal ou pelo chat do jogo, para um bot, um grupo ou todos. Veja [COMMANDS.md](COMMANDS.md).
 
@@ -37,6 +37,8 @@ public/             o painel, em HTML, CSS e JavaScript sem framework
 ## Painel
 
 Abre em `http://localhost:3000`. O mapa é desenhado com o terreno que os bots já viram, nas cores do mapa do próprio jogo, e escurece quando anoitece lá. Mostra bases, baús, bots e o jogador marcado. Clique num bot para ver o que ele carrega e dar ordens.
+
+**Ver em 3D** abre, no lugar do mapa, o que aquele bot enxerga: pelos olhos dele ou de uma câmera que gira em volta. Usa o [prismarine-viewer](https://github.com/PrismarineJS/prismarine-viewer) e só liga quando alguém pede.
 
 O painel só responde nesta máquina e recusa pedidos vindos de outros sites, porque quem o acessa comanda os bots.
 
@@ -77,6 +79,8 @@ Com 6 bots num servidor vanilla 1.21.1 local, que juntos ocuparam cerca de 1,1 G
 
 - Não há testes automatizados: as verificações acima foram feitas rodando.
 - A colônia para na idade da pedra. Não funde ferro nem planta por conta própria.
+- Para se espalhar, a colônia precisa de pelo menos 6 bots: três ficam na primeira base e três seguem.
+- A visão em 3D é simplificada: não mostra armadura, item na mão nem a luz da noite. De fora, a câmera pode começar dentro da terra se o bot estiver numa mina. O pacote dela ocupa uns 300 MB em `node_modules`.
 - Uma escavação grande (`quarry`) para ao anoitecer. O mesmo comando, de manhã, continua de onde parou.
 - Modo proxy e mais de 6 bots não foram testados nesta versão.
 
