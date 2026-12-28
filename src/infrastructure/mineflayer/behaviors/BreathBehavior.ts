@@ -1,0 +1,59 @@
+import { Bot as MineflayerBot } from 'mineflayer';
+import { goals } from 'mineflayer-pathfinder';
+import { createMovements } from '../physics/PhysicsPatch';
+import { runtimeOf } from './navigation';
+
+/** Out of 20. At this point there are still about 6 seconds of air left. */
+const LOW_AIR = 8;
+const SAFE_AIR = 16;
+const REPLAN_MS = 4_000;
+
+/**
+ * Brings the bot up for air before it drowns, whatever it is doing. While it
+ * lasts, tasks and combat keep their hands off the controls.
+ */
+export function watchBreath(mfBot: MineflayerBot): void {
+  const runtime = runtimeOf(mfBot);
+  let replanAt = 0;
+
+  const isHeadUnderWater = (): boolean =>
+    mfBot.blockAt(mfBot.entity.position.offset(0, 1.62, 0))?.name === 'water';
+
+  const finish = (): void => {
+    runtime.surfacing = false;
+    mfBot.setControlState('jump', false);
+    mfBot.pathfinder.setGoal(null);
+  };
+
+  const swimToAir = (): void => {
+    replanAt = Date.now() + REPLAN_MS;
+    // Straight up works in open water; under a ceiling it has to find the way out
+    const air = mfBot.findBlock({
+      matching: b => b.name === 'air' || b.name === 'cave_air',
+      maxDistance: 24,
+    });
+    if (!air) return;
+    mfBot.pathfinder.setMovements(createMovements(mfBot));
+    mfBot.pathfinder.setGoal(new goals.GoalNear(air.position.x, air.position.y, air.position.z, 1));
+  };
+
+  mfBot.on('physicsTick', () => {
+    if (!mfBot.entity?.position || mfBot.health <= 0) {
+      runtime.surfacing = false;
+      return;
+    }
+    const air = mfBot.oxygenLevel ?? 20;
+    const submerged = isHeadUnderWater();
+
+    if (!runtime.surfacing) {
+      if (!submerged || air > LOW_AIR) return;
+      console.log(`[Breath] ${mfBot.username}: out of air, going up`);
+      runtime.surfacing = true;
+      mfBot.pathfinder.setGoal(null);
+      replanAt = Date.now() + REPLAN_MS;
+    }
+    if (!submerged && air >= SAFE_AIR) return finish();
+    if (submerged && Date.now() > replanAt) swimToAir();
+    if (!mfBot.pathfinder.isMoving()) mfBot.setControlState('jump', true);
+  });
+}

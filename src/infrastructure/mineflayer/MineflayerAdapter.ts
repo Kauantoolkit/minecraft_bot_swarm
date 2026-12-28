@@ -23,6 +23,7 @@ import { BuildBehavior } from './behaviors/BuildBehavior';
 import { StorageBehavior } from './behaviors/StorageBehavior';
 import { CraftingBehavior } from './behaviors/CraftingBehavior';
 import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
+import { watchBreath } from './behaviors/BreathBehavior';
 import { TravelBehavior } from './behaviors/TravelBehavior';
 import { runtimeOf } from './behaviors/navigation';
 import { Vec3 } from 'vec3';
@@ -101,6 +102,7 @@ export class MineflayerAdapter implements IBotAdapter {
         // 'spawn' also fires on every respawn; these are once per connection
         if (!resolved) {
           installPhysicsPatches(domainBot);
+          watchBreath(mfBot);
           mfBot.on('path_update', () => {
             const meta = this.getMeta(domainBot);
             if (meta.activeMode === 'defending') meta.isInterrupted = true;

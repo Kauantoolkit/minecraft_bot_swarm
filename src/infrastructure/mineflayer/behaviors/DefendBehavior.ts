@@ -14,6 +14,7 @@ const SCAN_EVERY_TICKS = 5;
 const MELEE_RANGE = 3.2;
 const FLEE_HEALTH = 7;
 const FLEE_DISTANCE = 20;
+const KEEP_FLEEING_MS = 5_000;
 const CREEPER_SAFE_DIST = 14;
 /** How far a bot chases a mob from where the fight started. */
 const MAX_CHASE_DIST = 14;
@@ -49,6 +50,7 @@ export class DefendBehavior {
     let fightOrigin: Vec3 | null = null;
     let nextSwingAt = 0;
     let nextFleeAt = 0;
+    let threatSeenAt = 0;
     let scanTick = 0;
 
     const enter = (next: DefendState, mob: Entity | null): void => {
@@ -96,6 +98,7 @@ export class DefendBehavior {
     };
 
     const scan = (): void => {
+      if (runtime.surfacing) return;
       const now = Date.now();
       const distanceTo = (e: Entity) => e.position.distanceTo(mfBot.entity.position);
       // Creepers are never worth fighting: ignored from afar, and once the bot
@@ -104,10 +107,17 @@ export class DefendBehavior {
       const threats = Object.values(mfBot.entities)
         .filter(e => e.name !== undefined && HOSTILE_MOBS.has(e.name) && e.isValid !== false)
         .filter(e => (ignoredUntil.get(e.id) ?? 0) < now)
+        // Going into the water after a mob is how bots drown
+        .filter(e => distanceTo(e) < MELEE_RANGE || !isInWater(mfBot, e))
         .filter(e => distanceTo(e) < (e.name === 'creeper' ? creeperRange : radius) && canSee(mfBot, e))
         .sort((a, b) => distanceTo(a) - distanceTo(b));
 
-      if (threats.length === 0) return backToIdle();
+      if (threats.length === 0) {
+        // Losing sight of it for a moment is not being safe: keep running
+        if (state === 'fleeing' && now - threatSeenAt < KEEP_FLEEING_MS) return;
+        return backToIdle();
+      }
+      threatSeenAt = now;
 
       // Inside a shelter the bot only hits what reaches it, never opens the walls
       if (runtime.sheltered) return enter('attacking', threats[0]);
@@ -168,6 +178,10 @@ export class DefendBehavior {
     delete meta._defendDeathListener;
     runtimeOf(mfBot).inCombat = false;
   }
+}
+
+function isInWater(mfBot: MineflayerBot, entity: Entity): boolean {
+  return mfBot.blockAt(entity.position)?.name === 'water';
 }
 
 /** Without this the bot would dig its way to mobs that are in caves under it. */

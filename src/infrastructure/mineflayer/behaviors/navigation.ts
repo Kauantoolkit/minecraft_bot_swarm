@@ -9,6 +9,8 @@ import { createMovements } from '../physics/PhysicsPatch';
 export interface BotRuntime {
   inCombat: boolean;
   sheltered: boolean;
+  /** Going up for air, which comes before anything else. */
+  surfacing: boolean;
   cancelled: boolean;
   eatIfNeeded?: () => Promise<void>;
 }
@@ -18,7 +20,7 @@ const runtimes = new WeakMap<MineflayerBot, BotRuntime>();
 export function runtimeOf(mfBot: MineflayerBot): BotRuntime {
   let runtime = runtimes.get(mfBot);
   if (!runtime) {
-    runtime = { inCombat: false, sheltered: false, cancelled: false };
+    runtime = { inCombat: false, sheltered: false, surfacing: false, cancelled: false };
     runtimes.set(mfBot, runtime);
   }
   return runtime;
@@ -32,10 +34,10 @@ export function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-/** Waits until combat is over. Throws if the task is cancelled meanwhile. */
+/** Waits until nothing urgent (combat, lack of air) owns the bot. Throws if the task is cancelled meanwhile. */
 export async function waitForPeace(mfBot: MineflayerBot): Promise<void> {
   throwIfCancelled(mfBot);
-  while (runtimeOf(mfBot).inCombat) {
+  while (runtimeOf(mfBot).inCombat || runtimeOf(mfBot).surfacing) {
     await sleep(200);
     throwIfCancelled(mfBot);
   }
@@ -86,7 +88,7 @@ function walkLeg(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs: number): Pro
     const timer = setTimeout(() => finish('timeout'), timeoutMs);
     const poll = setInterval(() => {
       if (runtime.cancelled) finish('cancelled');
-      else if (runtime.inCombat) finish('combat');
+      else if (runtime.inCombat || runtime.surfacing) finish('combat');
     }, 100);
 
     emitter.on('goal_reached', onReached);
