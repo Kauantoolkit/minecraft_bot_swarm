@@ -350,21 +350,6 @@ export class CommandListener {
         break;
       }
 
-      // ── Building ──────────────────────────────────────────────────────────
-      case 'build': {
-        const [file, rawX, rawY, rawZ] = args;
-        const bx = parseInt(rawX, 10), by = parseInt(rawY, 10), bz = parseInt(rawZ, 10);
-        if (!file || [bx, by, bz].some(isNaN)) {
-          console.log('Usage: build <file.schem> <x> <y> <z>');
-          break;
-        }
-        const schematicPath = path.resolve(process.cwd(), file);
-        this.controller.buildAll(schematicPath, bx, by, bz, target).catch(err =>
-          console.error(`[CommandListener] Build failed: ${err.message}`),
-        );
-        break;
-      }
-
       // ── Inventory ─────────────────────────────────────────────────────────
       case 'equip': {
         const [itemName] = args;
@@ -528,9 +513,6 @@ const HELP_TEXT = `
   quarry <x1> <y1> <z1> <x2> <y2> <z2> [--store <label>]
   farm <x> <z> [radius]         Auto-harvest+replant crops
   explore [n|s|e|w|auto]        Explore new chunks
-
-─── Building ────────────────────────────────────────────
-  build <file.schem> <x> <y> <z>  Build Sponge schematic
 
 ─── Inventory ───────────────────────────────────────────
   equip <item>                  Equip item to main hand

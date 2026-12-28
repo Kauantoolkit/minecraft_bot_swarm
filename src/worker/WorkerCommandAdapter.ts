@@ -3,7 +3,6 @@ import { Worker } from 'worker_threads';
 import { EventEmitter } from 'events';
 import { Bot } from '../domain/entities/Bot';
 import { BotState } from '../domain/value-objects/BotState';
-import { BuildQueue } from '../infrastructure/schematic/BuildQueue';
 import { QuarryQueue } from '../infrastructure/mining/QuarryQueue';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { PlayerRelationshipStore } from '../domain/value-objects/PlayerRelationship';
@@ -328,13 +327,6 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
       chestPos: { x: chestPos.x, y: chestPos.y, z: chestPos.z },
       itemName, count,
     }));
-  }
-
-  // ── Building ──────────────────────────────────────────────────────────────
-
-  buildFromQueue(_bot: Bot, _queue: BuildQueue): Promise<void> {
-    // TODO: serialize build blocks and dispatch
-    return Promise.resolve();
   }
 
   // ── Inventory ─────────────────────────────────────────────────────────────

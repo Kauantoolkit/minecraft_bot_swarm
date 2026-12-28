@@ -1,5 +1,4 @@
 import { Bot } from '../../domain/entities/Bot';
-import { BuildQueue } from '../schematic/BuildQueue';
 import { QuarryQueue } from '../mining/QuarryQueue';
 import { SwarmIntel } from '../../application/SwarmIntel';
 import { PlayerRelationshipStore } from '../../domain/value-objects/PlayerRelationship';
@@ -46,9 +45,6 @@ export interface IBotAdapter {
   quarryFromQueue(bot: Bot, queue: QuarryQueue, onFull?: DepositFn): Promise<void>;
   depositAll(bot: Bot, chestPos: Vec3): Promise<void>;
   withdraw(bot: Bot, chestPos: Vec3, itemName: string, count: number): Promise<number>;
-
-  // Building
-  buildFromQueue(bot: Bot, queue: BuildQueue): Promise<void>;
 
   // Inventory
   equip(bot: Bot, itemName: string): Promise<void>;

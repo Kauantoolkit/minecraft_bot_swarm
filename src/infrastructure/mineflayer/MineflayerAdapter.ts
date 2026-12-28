@@ -3,7 +3,6 @@ import { pathfinder } from 'mineflayer-pathfinder';
 import { Bot } from '../../domain/entities/Bot';
 import { BotState } from '../../domain/value-objects/BotState';
 import { ConnectionOptions } from '../network/NetworkProvider';
-import { BuildQueue } from '../schematic/BuildQueue';
 import { QuarryQueue } from '../mining/QuarryQueue';
 import { SwarmIntel } from '../../application/SwarmIntel';
 import { PlayerRelationshipStore } from '../../domain/value-objects/PlayerRelationship';
@@ -19,7 +18,6 @@ import { FarmBehavior } from './behaviors/FarmBehavior';
 import { ExploreBehavior } from './behaviors/ExploreBehavior';
 import { InventoryBehavior } from './behaviors/InventoryBehavior';
 import { MiningBehavior, DepositFn } from './behaviors/MiningBehavior';
-import { BuildBehavior } from './behaviors/BuildBehavior';
 import { StorageBehavior } from './behaviors/StorageBehavior';
 import { CraftingBehavior } from './behaviors/CraftingBehavior';
 import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
@@ -41,7 +39,6 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly exploreBehavior   = new ExploreBehavior(this.metaStore);
   private readonly inventoryBehavior = new InventoryBehavior();
   private readonly miningBehavior    = new MiningBehavior();
-  private readonly buildBehavior     = new BuildBehavior();
   private readonly storageBehavior   = new StorageBehavior();
   private readonly craftingBehavior  = new CraftingBehavior();
   private readonly survivalBehavior  = new SurvivalBehavior(
@@ -247,10 +244,6 @@ export class MineflayerAdapter implements IBotAdapter {
 
   withdraw(domainBot: Bot, chestPos: Vec3, itemName: string, count: number): Promise<number> {
     return this.storageBehavior.withdraw(domainBot, chestPos, itemName, count);
-  }
-
-  buildFromQueue(domainBot: Bot, queue: BuildQueue): Promise<void> {
-    return this.buildBehavior.buildFromQueue(domainBot, queue);
   }
 
   equip(domainBot: Bot, itemName: string): Promise<void> {

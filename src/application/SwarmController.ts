@@ -1,8 +1,6 @@
 import { IBotRepository } from '../domain/repositories/IBotRepository';
 import { ISwarmService } from '../domain/services/ISwarmService';
 import { IBotAdapter } from '../infrastructure/mineflayer/IBotAdapter';
-import { SchematicLoader } from '../infrastructure/schematic/SchematicLoader';
-import { BuildQueue } from '../infrastructure/schematic/BuildQueue';
 import { QuarryQueue } from '../infrastructure/mining/QuarryQueue';
 import { StorageCache } from '../infrastructure/storage/StorageCache';
 import { SwarmIntel } from './SwarmIntel';
@@ -10,13 +8,9 @@ import { PlayerRelationshipStore } from '../domain/value-objects/PlayerRelations
 import { Bot } from '../domain/entities/Bot';
 import { Vec3 } from 'vec3';
 
-const BUILD_MAX_PASSES = 5;
-const BUILD_PASS_DELAY_MS = 3000;
-
 export type BotTarget = string[] | undefined; // usernames / IDs, undefined = all
 
 export class SwarmController implements ISwarmService {
-  private readonly buildQueue  = new BuildQueue();
   private readonly quarryQueue = new QuarryQueue();
   readonly intel     = new SwarmIntel();
   readonly relations = new PlayerRelationshipStore();
@@ -229,49 +223,6 @@ export class SwarmController implements ISwarmService {
     });
   }
 
-  // ─── Building ─────────────────────────────────────────────────────────────
-
-  async buildAll(schematicPath: string, x: number, y: number, z: number, target?: BotTarget): Promise<void> {
-    const bots = this.resolve(target);
-    this.log(`build(${schematicPath})`, bots);
-
-    const loader = new SchematicLoader();
-    const tasks = await loader.load(schematicPath, x, y, z);
-    this.buildQueue.load(tasks);
-
-    for (let pass = 1; pass <= BUILD_MAX_PASSES; pass++) {
-      if (this.buildQueue.isEmpty() && !this.buildQueue.hasDeferredTasks()) break;
-      console.log(`[Swarm] Build pass ${pass}/${BUILD_MAX_PASSES} — ${this.buildQueue.remaining} blocks remaining`);
-
-      await Promise.allSettled(
-        bots.map(bot =>
-          this.adapter.buildFromQueue(bot, this.buildQueue).catch(err =>
-            console.warn(`[Swarm] ${bot.username} build error: ${err.message}`),
-          ),
-        ),
-      );
-
-      if (!this.buildQueue.hasDeferredTasks()) break;
-
-      const missing = this.buildQueue.getMissingBlocks();
-      console.log(`[Swarm] Pass ${pass} done — missing: ${missing.join(', ')}`);
-      await Promise.allSettled(
-        missing.map(blockName =>
-          Promise.allSettled(bots.map(bot => this.adapter.collect(bot, blockName, 64).catch(() => {}))),
-        ),
-      );
-
-      if (this.buildQueue.restoreDeferred() === 0) break;
-      await sleep(BUILD_PASS_DELAY_MS);
-    }
-
-    console.log(
-      this.buildQueue.remaining === 0
-        ? '[Swarm] Build complete!'
-        : `[Swarm] Build stopped — ${this.buildQueue.remaining} blocks unplaced`,
-    );
-  }
-
   // ─── Inventory ────────────────────────────────────────────────────────────
 
   equipAll(itemName: string, target?: BotTarget): void {
@@ -309,8 +260,4 @@ export class SwarmController implements ISwarmService {
     const online = bots.filter(b => b.isOnline()).length;
     console.log(`  Online: ${online}/${bots.length}`);
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(r => setTimeout(r, ms));
 }

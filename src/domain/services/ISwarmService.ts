@@ -17,9 +17,6 @@ export interface ISwarmService {
   // Resources
   collectAll(blockName: string, count: number): void;
 
-  // Building
-  buildAll(schematicPath: string, x: number, y: number, z: number): Promise<void>;
-
   // Inventory
   equipAll(itemName: string): void;
   eatAll(): void;
