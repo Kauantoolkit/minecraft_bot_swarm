@@ -8,8 +8,9 @@ Feito em TypeScript sobre Mineflayer. O Minecraft é o ambiente de teste; o assu
 
 ## O que a colônia faz
 
-- **Sobrevive.** Cada bot cuida primeiro de si: ferramentas de pedra, comida e abrigo cavado ao anoitecer, onde ficam agachados para o nome não aparecer através da terra. Depois trabalha para a base: madeira, pedra, caça e entregas no baú.
-- **Cresce.** A cada 4 entregas no baú da base principal, um bot novo entra na colônia, até o total de `MAX_BOTS`. Ele vai morar na principal ou no posto com menos gente; nenhuma base tem tamanho máximo.
+- **Sobrevive.** Cada bot cuida primeiro de si: ferramentas de pedra, comida e abrigo cavado ao anoitecer, onde ficam agachados para o nome não aparecer através da terra. Quem morre deixa a posição registrada, e um colega por perto busca os itens.
+- **Evolui por etapas.** Os bots escolhem um lugar, aplanam o pátio e seguem a ordem: baú, madeira, mesa, pedra, fornalha, tochas, carne assada e ferro. A colônia sabe o que há em cada baú e só pede o que a próxima etapa usa. A mina é uma escada única ao lado da base, e ninguém cava o que foi construído.
+- **Cresce.** Com a base iluminada e comida guardada, a cada 4 entregas no baú da principal um bot novo entra na colônia, até o total de `MAX_BOTS`. Ele vai morar na principal ou no posto com menos gente; nenhuma base tem tamanho máximo.
 - **Se espalha em rede.** Quando sobra gente na principal, três bots partem de manhã com um baú na bagagem e fundam um posto a uns 160 blocos. Cada posto tem uma função só: comida, pedra ou madeira. Um dos moradores leva a produção para a principal e volta com comida. Quem passa fome busca nos baús das outras bases.
 - **Caça em grupo.** Quem vê o jogador marcado avisa os outros. De dois a quatro bots cercam, esperam a ordem e atacam juntos. Bot ferido recua, e a caça é cancelada quando sobram poucos, quando o alvo some ou quando anoitece.
 - **Aceita ordens.** Pelo painel, pelo terminal ou pelo chat do jogo, para um bot, um grupo ou todos. Veja [COMMANDS.md](COMMANDS.md).
@@ -24,7 +25,7 @@ Feito em TypeScript sobre Mineflayer. O Minecraft é o ambiente de teste; o assu
 
 ```
 src/
-  orchestrator/     decide: tarefas, papéis, bases (Colony), caça (Manhunt), mapa visto
+  orchestrator/     decide: próxima etapa (goals), estoque dos baús (Stock), bases (Colony), caça (Manhunt)
   worker/           a thread de cada bot e a ponte de mensagens com ela
   tasks/            executa uma tarefa por vez, com cancelamento
   infrastructure/
@@ -70,9 +71,9 @@ npm start
 
 ## O que foi testado
 
-Com 6 bots num servidor vanilla 1.21.1 local, que juntos ocuparam cerca de 1,1 GB de memória:
+Num servidor vanilla 1.21.1 local:
 
-- Num mundo novo e sem comando manual, terminaram com duas bases de três bots, cada uma com seu baú, e amanheceram sem mortes. O servidor caiu no meio dessa noite, e o teste continuou do último save.
+- Num mundo novo, numa planície com poucas árvores, 6 bots passaram sozinhos por todas as etapas: pátio, baú, mesa, fornalha, tochas, carne assada, 7 barras de ferro, um balde e a primeira picareta de ferro. A colônia chegou a 9 bots, que passaram a noite abrigados, e de manhã três saíram para fundar um posto. O programa foi reiniciado algumas vezes para correções, com o relógio do jogo voltando para a manhã; não foi uma rodada contínua. Com 9 bots, ele ocupou cerca de 2 GB de memória.
 - Num teste de caça com os bots já equipados, quatro derrubaram um jogador simulado que revidava, sem baixas, e outro que fugia, em cerca de dois minutos. Contra um com armadura de ferro e espada de diamante, venceram, mas perderam dois bots.
 - Seis bots escavaram juntos um bloco de 5 × 2 × 8, e a contagem no servidor deu os 80 lugares vazios.
 - Dois bots de guarda atacaram o jogador da lista de inimigos e deixaram em paz o amigo e o neutro que estavam por perto.
@@ -80,11 +81,13 @@ Com 6 bots num servidor vanilla 1.21.1 local, que juntos ocuparam cerca de 1,1 G
 ## Limites
 
 - Não há testes automatizados: as verificações acima foram feitas rodando.
-- A colônia para na idade da pedra. Não funde ferro nem planta por conta própria.
-- A principal precisa de pelo menos 6 bots para fundar o primeiro posto, e de mais um a cada posto que já existe.
+- A evolução para nas ferramentas de ferro. A colônia não planta, não cria animais e não faz armadura.
+- A base fica na superfície, sem muro nem guarda à noite: um jogador que a encontre pode abrir os baús.
+- A principal precisa de pelo menos 6 bots e de uma picareta de ferro para fundar o primeiro posto, e de mais um bot a cada posto que já existe.
+- Onde há pouca árvore, um bot sem ferramentas pode passar vários minutos procurando madeira.
 - A visão em 3D é simplificada: não mostra armadura, item na mão nem a luz da noite. De fora, a câmera pode começar dentro da terra se o bot estiver numa mina. O pacote dela ocupa uns 300 MB em `node_modules`.
 - Uma escavação grande (`quarry`) para ao anoitecer. O mesmo comando, de manhã, continua de onde parou.
-- Modo proxy e mais de 6 bots não foram testados nesta versão.
+- Modo proxy e mais de 10 bots não foram testados nesta versão.
 
 ## Uso responsável
 
