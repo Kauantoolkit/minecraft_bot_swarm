@@ -1,6 +1,6 @@
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { Bot } from '../domain/entities/Bot';
-import type { BaseSite } from '../domain/value-objects/BasePlan';
+import { type BaseSite, YARD_RADIUS } from '../domain/value-objects/BasePlan';
 import { NO_TREES, NOTHING_TO_CARRY, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
@@ -130,6 +130,8 @@ export class TaskRunner {
         break;
 
       case 'gear':
+        // From a treetop there is no way to the table in sight, and it would spend the wood on another one
+        await this.adapter.travelTo(this.bot, toVec3(d.params.home), YARD_RADIUS);
         await this.collectSupplies(d.params.supplies);
         if (d.params.forest && !this.adapter.seesWood(this.bot)) await this.approach(toVec3(d.params.forest));
         await this.adapter.gearUp(this.bot);

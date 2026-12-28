@@ -7,7 +7,7 @@ import { siteNear } from './sites';
 const TREE = /_(leaves|log|wood)$|mushroom|^bamboo/;
 const LIQUIDS = new Set(['water', 'lava', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'bubble_column']);
 /** Below the sea there is only the bottom of ravines and caves open to the sky. */
-const LOWEST_LAND = 56;
+const LOWEST_LAND = 60;
 const SECTION = 16;
 
 export interface Ground {
@@ -68,12 +68,14 @@ export function stayOutdoors(mfBot: MineflayerBot, isOn: boolean): void {
   if (isOn) outdoorBots.add(mfBot); else outdoorBots.delete(mfBot);
 }
 
-/** Tells which cells are off limits for the next path. One that is already in a cave may go through it to get out. */
+/** Tells which cells are off limits for the next path. One that is already in a cave may go through it, but never further down. */
 export function caveCheck(mfBot: MineflayerBot): (cell: Vec3) => boolean {
   const feet = mfBot.entity?.position.floored();
-  if (!outdoorBots.has(mfBot) || !feet || !(isOutdoors(mfBot, feet) || isAtHome(feet))) return () => false;
+  if (!outdoorBots.has(mfBot) || !feet) return () => false;
+  const lowest = isOutdoors(mfBot, feet) || isAtHome(feet) ? Infinity : feet.y - 1;
   const grounds = new Map<string, Ground | null>();
   return cell => {
+    if (cell.y >= lowest) return false;
     const key = `${cell.x},${cell.z}`;
     let ground = grounds.get(key);
     if (ground === undefined) grounds.set(key, ground = groundAt(mfBot, cell.x, cell.z));

@@ -87,7 +87,7 @@ export interface SerializedSite {
 
 export type TaskDescriptor =
   | { id: string; type: 'idle';         params: { durationMs?: number } }
-  | { id: string; type: 'gear';         params: { /** What the base already has for it. */ supplies: Supply[]; forest?: SerializedVec3 } }
+  | { id: string; type: 'gear';         params: { /** What the base already has for it. */ supplies: Supply[]; /** The yard, where the table is. */ home: SerializedVec3; forest?: SerializedVec3 } }
   | { id: string; type: 'scout';        params: { /** Which way to go looking for trees, in radians. */ heading: number } }
   | { id: string; type: 'hunt';         params: { count: number; grounds: SerializedVec3; /** Try the food stored here first. */ chestPos?: SerializedVec3 } }
   | { id: string; type: 'chase';        params: { target: string; /** Side of the target this bot takes, in radians. */ bearing: number } }

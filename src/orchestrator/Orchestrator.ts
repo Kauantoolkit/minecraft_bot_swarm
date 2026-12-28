@@ -910,7 +910,7 @@ export class Orchestrator {
     const canMakePickaxe = !hasPickaxe && this.isSettled(base) && hasLogs;
     if (canMakePickaxe || (canUpgrade && this.isSettled(base) && !hasStoneGear(rec.inventory))) {
       const supplies = [...logs, ...storedStone];
-      return { id, type: 'gear', params: { supplies, forest: this.forests.get(base.label) } };
+      return { id, type: 'gear', params: { supplies, home, forest: this.forests.get(base.label) } };
     }
     const recovery = this.recoverTask(rec, id);
     if (recovery) return recovery;
