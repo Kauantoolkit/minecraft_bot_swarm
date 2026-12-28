@@ -19,12 +19,20 @@ export interface RelationshipData {
   friends: string[];
   enemies: string[];
   neutralBehavior: NeutralBehavior;
+  /** Players who hit a bot, and until when (ms since epoch) they are enemies because of it. */
+  grudges?: Record<string, number>;
 }
+
+/** How long whoever hits a bot stays an enemy, counting from the last hit. */
+const GRUDGE_MS = 30 * 60_000;
+/** Hits in a row do not need to be announced to every bot one by one. */
+const GRUDGE_RENEWAL_MS = 30_000;
 
 export class PlayerRelationshipStore {
   private friends = new Set<string>();
   private enemies = new Set<string>();
   private neutralBehavior: NeutralBehavior = 'ignore';
+  private grudges = new Map<string, number>();
 
   /**
    * The main thread keeps the lists in a file and says when they change.
@@ -39,6 +47,7 @@ export class PlayerRelationshipStore {
       friends: [...this.friends],
       enemies: [...this.enemies],
       neutralBehavior: this.neutralBehavior,
+      grudges: Object.fromEntries([...this.grudges].filter(([, until]) => until > Date.now())),
     };
   }
 
@@ -46,13 +55,26 @@ export class PlayerRelationshipStore {
     this.friends = new Set(data.friends ?? []);
     this.enemies = new Set(data.enemies ?? []);
     this.neutralBehavior = data.neutralBehavior ?? 'ignore';
+    this.grudges = new Map(Object.entries(data.grudges ?? {}));
   }
 
   // ─── Mutations ─────────────────────────────────────────────────────────────
 
+  /** A player hit a bot: an enemy for a while, unless it is a friend, who may have missed. */
+  holdGrudge(username: string): void {
+    if (this.getRelationship(username) === 'friend' || this.enemies.has(username)) return;
+    const until = Date.now() + GRUDGE_MS;
+    const previous = this.grudges.get(username) ?? 0;
+    if (until - previous < GRUDGE_RENEWAL_MS) return;
+    if (previous < Date.now()) console.log(`[Relations] ${username} hit a bot → ENEMY for ${GRUDGE_MS / 60_000} min`);
+    this.grudges.set(username, until);
+    this.save();
+  }
+
   addFriend(username: string): void {
     this.friends.add(username);
     this.enemies.delete(username);
+    this.grudges.delete(username);
     this.save();
     console.log(`[Relations] ${username} → FRIEND`);
   }
@@ -67,6 +89,7 @@ export class PlayerRelationshipStore {
   remove(username: string): void {
     this.friends.delete(username);
     this.enemies.delete(username);
+    this.grudges.delete(username);
     this.save();
     console.log(`[Relations] ${username} → NEUTRAL (removed)`);
   }
@@ -81,7 +104,7 @@ export class PlayerRelationshipStore {
 
   getRelationship(username: string): Relationship {
     if (this.friends.has(username)) return 'friend';
-    if (this.enemies.has(username)) return 'enemy';
+    if (this.enemies.has(username) || (this.grudges.get(username) ?? 0) > Date.now()) return 'enemy';
     return 'neutral';
   }
 
@@ -110,6 +133,10 @@ export class PlayerRelationshipStore {
   print(): void {
     console.log(`  Friends  (${this.friends.size}): ${[...this.friends].join(', ') || '—'}`);
     console.log(`  Enemies  (${this.enemies.size}): ${[...this.enemies].join(', ') || '—'}`);
+    for (const [username, until] of this.grudges) {
+      const minutes = Math.ceil((until - Date.now()) / 60_000);
+      if (minutes > 0) console.log(`  Hit a bot: ${username}, enemy for ${minutes} more min`);
+    }
     console.log(`  Neutrals: ${this.neutralBehavior}`);
   }
 

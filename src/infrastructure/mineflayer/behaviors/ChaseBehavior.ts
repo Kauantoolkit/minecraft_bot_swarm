@@ -17,6 +17,10 @@ const ENGAGE_RANGE = 5;
 const LEG = 40;
 /** How far around the ring a hunter walks per leg, so it goes around the target and not past it. */
 const MAX_TURN = Math.PI / 4;
+/** With more height than this between them, a hunter is of no help to the others. */
+const MAX_HEIGHT_GAP = 16;
+const CLIMB_RANGE = 18;
+const CLIMB_MS = 20_000;
 /** Beyond this, a bot runs to where the target will be and not to where it is. */
 const INTERCEPT_RANGE = 8;
 const INTERCEPT_EVERY_MS = 1_000;
@@ -46,6 +50,7 @@ export class ChaseBehavior {
     let killed = false;
     const onDead = (entity: Entity) => { if (entity.username === target) killed = true; };
     mfBot.on('entityDead', onDead);
+    runtimeOf(mfBot).prey = target;
     try {
       await equipBestWeapon(mfBot);
       while (!killed) {
@@ -67,6 +72,7 @@ export class ChaseBehavior {
       }
       console.log(`[Chase] ${domainBot.username}: ${target} is down`);
     } finally {
+      runtimeOf(mfBot).prey = undefined;
       mfBot.removeListener('entityDead', onDead);
       mfBot.pathfinder.setGoal(null);
     }
@@ -84,7 +90,11 @@ export class ChaseBehavior {
       spot = ringSpot(target, isFar ? bearing : current + Math.max(-MAX_TURN, Math.min(MAX_TURN, turn)));
     }
     const distance = Math.hypot(spot.x - self.x, spot.z - self.z);
-    if (distance > 4) {
+    if (Math.abs(target.y - self.y) > MAX_HEIGHT_GAP && self.xzDistanceTo(target) < RING_RADIUS * 2) {
+      // In a mine, or its side of the ring is at the foot of a cliff: up first, by any side
+      const goal = new goals.GoalNear(Math.floor(target.x), Math.floor(target.y), Math.floor(target.z), CLIMB_RANGE);
+      await goTo(mfBot, goal, CLIMB_MS);
+    } else if (distance > 4) {
       const share = Math.min(1, LEG / distance);
       const x = Math.floor(self.x + (spot.x - self.x) * share);
       const z = Math.floor(self.z + (spot.z - self.z) * share);

@@ -13,6 +13,8 @@ export interface BotRuntime {
   surfacing: boolean;
   /** Fighting a player as part of a hunt: the hands are taken, no eating. */
   hunting: boolean;
+  /** The player this bot is hunting, from the approach to the end. */
+  prey?: string;
   cancelled: boolean;
   eatIfNeeded?: () => Promise<void>;
 }

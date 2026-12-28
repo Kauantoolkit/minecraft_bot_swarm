@@ -135,6 +135,7 @@ export type WorkerToMainMsg =
   | { type: 'TASK_FAILED';    taskId: string; error: string; retryable: boolean }
   | { type: 'CMD_RESULT';     reqId: string; success: boolean; error?: string; value?: unknown }
   | { type: 'PLAYER_SPOTTED'; target: string; position: SerializedVec3 }
+  | { type: 'HIT_BY_PLAYER';  username: string }
   | { type: 'TERRAIN_SEEN';   cells: TerrainCell[] }
   | { type: 'CHAT_MSG';       username: string; message: string }
   | { type: 'CHESTS_PLACED';  label: string; positions: SerializedVec3[] }

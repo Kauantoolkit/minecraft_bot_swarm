@@ -25,14 +25,17 @@ const IGNORE_MS = 30_000;
 type DefendState = 'idle' | 'fleeing' | 'attacking';
 
 export class DefendBehavior {
-  constructor(private readonly meta: MetaStore) {}
+  constructor(
+    private readonly meta: MetaStore,
+    private readonly isEnemy: (username: string) => boolean,
+  ) {}
 
   /**
    * Background self-defense. Runs alongside the current task and takes over the
    * pathfinder only while there is a threat (see `runtimeOf(bot).inCombat`).
    *
    *   1. Creeper close by, or low health → flee
-   *   2. Visible hostile mob within radius → fight
+   *   2. Visible hostile mob or enemy player within radius → fight
    *   3. Nothing → leave the task alone
    */
   start(domainBot: Bot, radius: number): void {
@@ -55,7 +58,7 @@ export class DefendBehavior {
 
     const enter = (next: DefendState, mob: Entity | null): void => {
       if (state !== next) {
-        const detail = mob ? ` "${mob.name}" dist=${Math.floor(mob.position.distanceTo(mfBot.entity.position))}m` : '';
+        const detail = mob ? ` "${mob.username ?? mob.name}" dist=${Math.floor(mob.position.distanceTo(mfBot.entity.position))}m` : '';
         console.log(`[${ts()}][Defend] ${domainBot.username}: ${state}→${next}${detail} hp=${Math.round(mfBot.health)}`);
       }
       if (state === 'idle' && next !== 'idle') {
@@ -97,6 +100,13 @@ export class DefendBehavior {
       ));
     };
 
+    const isThreat = (e: Entity): boolean => {
+      if (e.type !== 'player') return e.name !== undefined && HOSTILE_MOBS.has(e.name);
+      // Guards and hunters have their own way of dealing with players
+      const isHandled = !!meta.guardListener || runtime.prey === e.username;
+      return !isHandled && !!e.username && this.isEnemy(e.username);
+    };
+
     const scan = (): void => {
       if (runtime.surfacing) return;
       const now = Date.now();
@@ -105,7 +115,7 @@ export class DefendBehavior {
       // starts to run it only stops well out of reach
       const creeperRange = state === 'fleeing' ? CREEPER_SAFE_DIST : CREEPER_FLEE_RADIUS;
       const threats = Object.values(mfBot.entities)
-        .filter(e => e.name !== undefined && HOSTILE_MOBS.has(e.name) && e.isValid !== false)
+        .filter(e => isThreat(e) && e.isValid !== false)
         .filter(e => (ignoredUntil.get(e.id) ?? 0) < now)
         // Going into the water after a mob is how bots drown
         .filter(e => distanceTo(e) < MELEE_RANGE || !isInWater(mfBot, e))

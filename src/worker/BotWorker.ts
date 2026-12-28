@@ -136,6 +136,13 @@ function attachRuntimeListeners(mfBot: MineflayerBot): void {
     send({ type: 'CHAT_MSG', username, message });
   });
 
+  mfBot.on('entityHurt', (entity, source) => {
+    // The source also covers arrows: it is who shot them. Falls and the like have none
+    if (entity === mfBot.entity && source?.type === 'player' && source.username) {
+      send({ type: 'HIT_BY_PLAYER', username: source.username });
+    }
+  });
+
   // 'end' always follows 'kicked', and that is where the reconnection starts
   mfBot.once('end', (reason: string) => {
     tasks.abandon();

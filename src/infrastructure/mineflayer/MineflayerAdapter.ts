@@ -33,7 +33,10 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly movementBehavior  = new MovementBehavior(this.metaStore);
   private readonly combatBehavior    = new CombatBehavior(this.metaStore);
   private readonly guardBehavior     = new GuardBehavior(this.metaStore);
-  private readonly defendBehavior    = new DefendBehavior(this.metaStore);
+  private readonly relations         = new PlayerRelationshipStore();
+  private readonly defendBehavior    = new DefendBehavior(
+    this.metaStore, username => this.relations.getRelationship(username) === 'enemy',
+  );
   private readonly avoidBehavior     = new AvoidBehavior(this.metaStore);
   private readonly farmBehavior      = new FarmBehavior(this.metaStore);
   private readonly exploreBehavior   = new ExploreBehavior(this.metaStore);
@@ -46,7 +49,6 @@ export class MineflayerAdapter implements IBotAdapter {
   );
   private readonly travelBehavior    = new TravelBehavior();
   private readonly chaseBehavior     = new ChaseBehavior();
-  private readonly relations         = new PlayerRelationshipStore();
 
   private getMeta(bot: Bot): BotMeta {
     return this.metaStore.get(bot);

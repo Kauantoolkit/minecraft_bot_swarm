@@ -80,6 +80,11 @@ async function main(): Promise<void> {
     }
   });
 
+  adapter.on('hit_by_player', (_botId: string, username: string) => {
+    const isBot = repository.findAll().some(bot => bot.username === username);
+    if (!isBot) controller.relations.holdGrudge(username);
+  });
+
   // When the operator sends a manual command, temporarily suspend autonomous
   // task assignment for the targeted bots so they don't get immediately
   // overridden by the next orchestrator tick.

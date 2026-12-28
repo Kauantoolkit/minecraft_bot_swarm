@@ -135,7 +135,9 @@ diamond_sword, bow, shield, cooked_beef, bread, golden_apple
 
 ## Relationships
 
-Control which players are attacked in `guard` and `defend <player>`, and who is spared in `pvp`. Changes reach the bots right away, even those already on guard, and are saved to `relationships.json`. A neutral player is left alone even after hitting a bot. The hunt started in the panel does not look at these lists.
+Control which players are attacked in `guard` and `defend <player>`, and who is spared in `pvp`. Changes reach the bots right away, even those already on guard, and are saved to `relationships.json`. Bots that are working or digging also fight an enemy that comes close to them.
+
+A neutral player who hits a bot becomes an enemy of the whole swarm for 30 minutes, counting from the last hit. A friend does not. `friend add` and `enemy remove` end it earlier. The hunt started in the panel does not look at these lists.
 
 | Command | Description |
 |---|---|
