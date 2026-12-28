@@ -63,11 +63,21 @@ const SCAFFOLDING_BLOCK_NAMES = [
 
 /** The pathfinder gives up on any move that costs more than 100. */
 const FORBIDDEN = 1_000;
+const AFLOAT_DIG_FACTOR = 5;
 const EDGE_COST = 4;
+const WATERFALL_COST = 30;
 const CACTUS_COST = 8;
 const CACTUS_SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
 
 type McData = { blocksByName: Record<string, { id: number } | undefined>; itemsByName: Record<string, { id: number } | undefined> };
+
+/** Whether the water of a cell runs over an edge right next to it, with a fall that hurts. */
+function isNextToWaterfall(mfBot: MineflayerBot, cell: Vec3): boolean {
+  return CACTUS_SIDES.some(side => [0, -1, -2, -3, -4].every(down => {
+    const block = mfBot.blockAt(cell.offset(side.x, down, side.z), false);
+    return !!block && block.boundingBox === 'empty' && (down === 0 || block.name !== 'water' || Number(block.metadata) >= 8);
+  }));
+}
 
 function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = false): Movements {
   const mcData = require('minecraft-data')(mfBot.version) as McData;
@@ -107,12 +117,32 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
   (movements as unknown as { exclusionAreasStep: Array<typeof underwater> }).exclusionAreasStep.push(
     underwater, block => (!isInTheMoat && isMoat(block.position) ? FORBIDDEN : 0),
     block => (block.position && isInCave(block.position) ? FORBIDDEN : 0),
+    // The current takes whoever comes close over the edge
+    block => (block.position && block.liquid && isNextToWaterfall(mfBot, block.position) ? WATERFALL_COST : 0),
     // Around the base, not along the edge of the moat
     block => (isNextToMoat(block.position) ? EDGE_COST : 0),
     // Brushing against one hurts, and the body is not in the middle of the path when it runs.
     // Where the world has not loaded yet, the pathfinder makes up a block without a position
     block => (block.position && CACTUS_SIDES.some(side => mfBot.blockAt(block.position.plus(side), false)?.name === 'cactus') ? CACTUS_COST : 0),
   );
+
+  // The pathfinder asks about the cells it goes through, but not about the one where a fall ends
+  const planner = movements as unknown as { getNeighbors(node: Vec3): Array<{ x: number; y: number; z: number }> };
+  const getNeighbors = planner.getNeighbors.bind(movements);
+  let isAfloat = false;
+  planner.getNeighbors = node => {
+    const feet = new Vec3(node.x, node.y, node.z).floored();
+    isAfloat = [0, -1].every(up => mfBot.blockAt(feet.offset(0, up, 0), false)?.name === 'water');
+    return getNeighbors(node).filter(({ x, y, z }) => !isInCave(new Vec3(x, y, z).floored()));
+  };
+  // With no ground under the feet digging takes 5 times as long, which the pathfinder does not count
+  const digger = movements as unknown as { safeOrBreak(block: Block, toBreak: Vec3[]): number };
+  const safeOrBreak = digger.safeOrBreak.bind(movements);
+  digger.safeOrBreak = (block, toBreak) => {
+    const alreadyBreaking = toBreak.length;
+    const cost = safeOrBreak(block, toBreak);
+    return isAfloat && toBreak.length > alreadyBreaking ? cost * AFLOAT_DIG_FACTOR : cost;
+  };
 
   // The gate of a base opens for whoever comes close (see gates.ts), so for a path it is not there
   const looker = movements as unknown as {
@@ -304,11 +334,30 @@ function fixWallContact(mfBot: MineflayerBot): void {
   });
 }
 
+/**
+ * The game slows digging down when the eyes are under water, mineflayer when
+ * the feet are: standing in a puddle, it waited 37 s for a stone that takes 7.
+ */
+export function fixDigTime(mfBot: MineflayerBot): void {
+  const digTime = mfBot.digTime.bind(mfBot);
+  mfBot.digTime = block => {
+    const entity = mfBot.entity as unknown as { isInWater: boolean; position: Vec3 };
+    const { isInWater } = entity;
+    entity.isInWater = mfBot.blockAt(entity.position.offset(0, 1.62, 0))?.name === 'water';
+    try {
+      return digTime(block);
+    } finally {
+      entity.isInWater = isInWater;
+    }
+  };
+}
+
 export function installPhysicsPatches(domainBot: Bot): void {
   const mfBot = domainBot.handle as MineflayerBot;
   if (!mfBot?.entity) return;
   fixTowering(mfBot);
   fixWallContact(mfBot);
+  fixDigTime(mfBot);
 
   const entity = mfBot.entity;
 
