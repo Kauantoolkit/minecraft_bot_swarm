@@ -83,7 +83,10 @@ async function main(): Promise<void> {
   // When the operator sends a manual command, temporarily suspend autonomous
   // task assignment for the targeted bots so they don't get immediately
   // overridden by the next orchestrator tick.
-  adapter.on('cmd_override', (botId: string) => orchestrator.pauseBot(botId));
+  adapter.on('cmd_override', (botId: string, untilStopped: boolean) => {
+    if (untilStopped) orchestrator.holdBot(botId);
+    else orchestrator.pauseBot(botId);
+  });
 
   // ── Startup sequence ──────────────────────────────────────────────────────
 
@@ -93,11 +96,6 @@ async function main(): Promise<void> {
   // Spawn all bots (each gets its own Worker thread)
   await botManager.spawnSwarm(config.swarm.botCount);
   console.log('[Main] Swarm spawn completed.');
-
-  // After all bots have spawned, push the swarm username list to every worker
-  const usernames = repository.findAll().map(b => b.username);
-  adapter.broadcastSwarmUsernames(usernames);
-  console.log(`[Main] Broadcasted swarm usernames to workers: ${usernames.join(', ')}`);
 
   // Attach in-game chat listeners (works via worker CHAT_MSG events)
   cmdListener.attachChatListeners();

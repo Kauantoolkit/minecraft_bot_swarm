@@ -16,7 +16,7 @@ import { Bot } from '../domain/entities/Bot';
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { StorageBehavior } from '../infrastructure/mineflayer/behaviors/StorageBehavior';
 import { TerrainScout } from '../infrastructure/mineflayer/TerrainScout';
-import { TaskRunner } from '../tasks/TaskRunner';
+import { DEFEND_RADIUS, TaskRunner, toVec3 } from '../tasks/TaskRunner';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 import type {
@@ -190,7 +190,11 @@ function runAsyncCommand(reqId: string, fn: () => Promise<unknown>): void {
     send({ type: 'CMD_RESULT', reqId, success: false, error: 'bot offline' });
     return;
   }
-  tasks.runCommand(fn)
+  tasks.runCommand(() => {
+    // Interrupting the previous task turned self-defense off
+    adapter.startDefend(domainBot, DEFEND_RADIUS);
+    return fn();
+  })
     .then(value => send({ type: 'CMD_RESULT', reqId, success: true, value }))
     .catch((e: Error) =>
       send({ type: 'CMD_RESULT', reqId, success: false, error: e.message }),
@@ -267,7 +271,10 @@ port.on('message', (msg: MainToWorkerMsg) => {
       adapter.stopExplore(domainBot);
       break;
     case 'CMD_GUARD':
-      runCommand(() => adapter.guard(domainBot, msg.x, msg.y, msg.z, msg.radius, msg.excludeUsernames));
+      runCommand(() => {
+        adapter.startDefend(domainBot, DEFEND_RADIUS);
+        adapter.guard(domainBot, msg.x, msg.y, msg.z, msg.radius, msg.excludeUsernames);
+      });
       break;
     case 'CMD_BODYGUARD':
       runCommand(() => adapter.bodyguard(domainBot, msg.protectedUsername, msg.radius, msg.swarmUsernames));
@@ -284,34 +291,27 @@ port.on('message', (msg: MainToWorkerMsg) => {
       runAsyncCommand(msg.reqId, () => adapter.moveTo(domainBot, msg.x, msg.y, msg.z));
       break;
 
-    case 'CMD_COLLECT': {
-      const chestPos = msg.chestPos;
-      const onFull = chestPos
-        ? async () =>
-            adapter.depositAll(domainBot, new Vec3(chestPos.x, chestPos.y, chestPos.z))
-        : undefined;
+    case 'CMD_COLLECT':
       runAsyncCommand(msg.reqId, () =>
-        adapter.collect(domainBot, msg.blockName, msg.count, onFull),
+        adapter.collect(domainBot, msg.blockName, msg.count, msg.chestPos && toVec3(msg.chestPos)),
       );
       break;
-    }
 
-    case 'CMD_COLLECT_VEIN': {
-      const chestPos = msg.chestPos;
-      const onFull = chestPos
-        ? async () =>
-            adapter.depositAll(domainBot, new Vec3(chestPos.x, chestPos.y, chestPos.z))
-        : undefined;
+    case 'CMD_COLLECT_VEIN':
       runAsyncCommand(msg.reqId, () =>
-        adapter.collectVein(domainBot, msg.blockName, msg.count, onFull),
+        adapter.collectVein(domainBot, msg.blockName, msg.count, msg.chestPos && toVec3(msg.chestPos)),
       );
       break;
-    }
+
+    case 'CMD_QUARRY':
+      runAsyncCommand(msg.reqId, async () => {
+        const missed = await adapter.quarry(domainBot, msg.positions.map(toVec3), msg.chestPos && toVec3(msg.chestPos));
+        return missed.map(({ x, y, z }) => ({ x, y, z }));
+      });
+      break;
 
     case 'CMD_DEPOSIT_ALL':
-      runAsyncCommand(msg.reqId, () =>
-        adapter.depositAll(domainBot, new Vec3(msg.chestPos.x, msg.chestPos.y, msg.chestPos.z)),
-      );
+      runAsyncCommand(msg.reqId, () => adapter.depositAll(domainBot, toVec3(msg.chestPos)));
       break;
 
     case 'CMD_WITHDRAW':
@@ -371,8 +371,8 @@ port.on('message', (msg: MainToWorkerMsg) => {
       break;
 
     // Intel
-    case 'SWARM_USERNAMES':
-      // Stored locally for future use (e.g. guard exclusion lists)
+    case 'RELATIONS':
+      adapter.shareRelations(msg.relations);
       break;
 
     case 'WATCH_FOR':

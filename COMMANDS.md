@@ -2,7 +2,7 @@
 
 Commands can be sent via the **panel**, the **console** (`swarm>` prompt) or **in-game chat** (only messages from `MASTER_USERNAME` are accepted).
 
-A bot that receives a command leaves autonomous mode and goes back to it on its own later. Marking a player to be hunted is done in the panel.
+A bot that receives a command leaves autonomous mode. It goes back on its own after the command is done, or, for the ones that have no end (`follow`, `pvp`, `guard`, `defend`, `avoid`, `farm`, `explore`), about 30 seconds after `stop`. Digging and collecting stop at dusk, when bots look for shelter. Marking a player to be hunted is done in the panel.
 
 ---
 
@@ -53,9 +53,9 @@ Prefix any command with `@<target>` to send it to a subset of bots instead of al
 | `attack <player>` | All bots hit the player once |
 | `pvp <player> [player2 ...]` | Continuous mode — each bot chases and attacks the listed players it can see, on its own. To hunt as a group, mark the player in the panel |
 | `attack-list [file]` | Same as `pvp` but reads targets from `targets.txt` (or a custom file) |
-| `guard <x> <y> <z> [radius]` | Bots go to position and attack any player that enters the radius (default: 10) |
+| `guard <x> <y> <z> [radius]` | Bots go to position, defend themselves from mobs and attack players that enter the radius (default: 10), according to the [relationships](#relationships) |
 | `defend <player> [radius]` | **Bodyguard mode** — bots follow the player and attack any mob or hostile player that comes within radius of them (default: 6) |
-| `defend [radius]` | **Self-defense mode** — background listener that auto-attacks nearby mobs and flees creepers (default: 8). Stacks with other modes |
+| `defend [radius]` | **Self-defense mode** — background listener that auto-attacks nearby mobs and flees creepers (default: 8). Already on during autonomous work, digging and `guard` |
 | `defend off` | Disables both bodyguard and self-defense |
 | `avoid <player> [player2 ...] [--radius N]` | Bots flee when a listed player comes within radius (default: 20) |
 
@@ -71,7 +71,7 @@ Labels and positions persist between restarts in `storages.json`.
 | `store register <label> <x> <y> <z>` | Register (or update) a chest position under a label |
 | `store remove <label>` | Remove a registered storage |
 | `store list` | List all registered storages with coordinates |
-| `store deposit <label>` | Bots navigate to the chest and deposit what they do not need: gear, some food and some building blocks stay with them |
+| `store deposit [label]` | Without a label, uses the chest nearest to each bot. Bots navigate to the chest and deposit what they do not need: gear, some food and some building blocks stay with them |
 | `store withdraw <label> <item> [count]` | Bots navigate to the chest and withdraw the item (default count: 1) |
 
 **Examples:**
@@ -91,15 +91,17 @@ store withdraw base diamond_pickaxe
 |---|---|
 | `collect <block> [count]` | All bots mine the nearest blocks of that type (default count: 1) |
 | `collect <block> [count] --vein` | Same, but also mines all connected blocks of the same type (vein mining) |
+| `quarry <x1> <y1> <z1> <x2> <y2> <z2>` | Digs everything between the two corners, from the top down, shared among the bots. Skips what is already empty, so repeating the command continues an unfinished quarry. Blocks next to lava or water are left behind |
+| `... --store <label>` | For `collect` and `quarry`: a bot with a full inventory empties it in that chest (`nearest` also works) and goes back to work |
 | `farm <centerX> <centerZ> [radius]` | Bots continuously harvest fully-grown crops and replant seeds within the area (default radius: 30). Runs until `stop` |
 
 **Examples:**
 ```
 collect oak_log 16
 collect iron_ore 32 --vein
+collect stone 64 --store base
+quarry 70 112 346 77 109 353 --store nearest
 ```
-
-The console also accepts `quarry` and the `--store` option of `collect`, but neither reaches the bots yet.
 
 ### Block name examples
 ```
@@ -133,11 +135,11 @@ diamond_sword, bow, shield, cooked_beef, bread, golden_apple
 
 ## Relationships
 
-Meant to control which players are attacked in `pvp`, `guard` and `defend <player>`. The lists are saved to `relationships.json`, but **they do not reach the bots yet**, so for now they change nothing.
+Control which players are attacked in `guard` and `defend <player>`, and who is spared in `pvp`. Changes reach the bots right away, even those already on guard, and are saved to `relationships.json`. A neutral player is left alone even after hitting a bot. The hunt started in the panel does not look at these lists.
 
 | Command | Description |
 |---|---|
-| `friend add <player>` | Add to friend list — never attacked by any mode |
+| `friend add <player>` | Add to friend list — never attacked in those modes |
 | `friend remove <player>` | Remove from friend list (becomes neutral) |
 | `friend list` | Show current friends |
 | `enemy add <player>` | Add to enemy list — always attacked |
@@ -150,7 +152,7 @@ Meant to control which players are attacked in `pvp`, `guard` and `defend <playe
 
 ### Relationship priority
 ```
-friend  →  never attacked (overrides all combat modes)
+friend  →  never attacked in the modes above
 enemy   →  always attacked
 neutral →  depends on "neutral" setting (ignore / attack / armed)
 ```

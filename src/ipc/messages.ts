@@ -1,3 +1,5 @@
+import type { RelationshipData } from '../domain/value-objects/PlayerRelationship';
+
 // ── Shared types ─────────────────────────────────────────────────────────────
 
 export interface SerializedVec3 {
@@ -104,6 +106,7 @@ export type MainToWorkerMsg =
   | { type: 'CMD_MOVE_TO';       reqId: string; x: number; y: number; z: number }
   | { type: 'CMD_COLLECT';       reqId: string; blockName: string; count: number; chestPos?: SerializedVec3 }
   | { type: 'CMD_COLLECT_VEIN';  reqId: string; blockName: string; count: number; chestPos?: SerializedVec3 }
+  | { type: 'CMD_QUARRY';        reqId: string; positions: SerializedVec3[]; chestPos?: SerializedVec3 }
   | { type: 'CMD_DEPOSIT_ALL';   reqId: string; chestPos: SerializedVec3 }
   | { type: 'CMD_WITHDRAW';      reqId: string; chestPos: SerializedVec3; itemName: string; count: number }
   | { type: 'CMD_EQUIP';         reqId: string; itemName: string }
@@ -114,7 +117,7 @@ export type MainToWorkerMsg =
   | { type: 'CANCEL_TASK' }
 
   // Intel pushed from Orchestrator to all workers
-  | { type: 'SWARM_USERNAMES';   usernames: string[] }
+  | { type: 'RELATIONS';         relations: RelationshipData }
   | { type: 'WATCH_FOR';         usernames: string[] }
   | { type: 'PLAYER_SPOTTED';    target: string; position: SerializedVec3; reportedBy: string; /** The pack is in place: attack. */ strike: boolean }
 

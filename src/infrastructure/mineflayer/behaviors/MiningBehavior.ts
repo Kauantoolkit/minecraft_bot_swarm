@@ -3,7 +3,6 @@ import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { BotState } from '../../../domain/value-objects/BotState';
-import { QuarryQueue } from '../../mining/QuarryQueue';
 import { createMovements, createScaffoldMovements } from '../physics/PhysicsPatch';
 import { isInventoryFull } from './StorageBehavior';
 import { collectDrops } from './drops';
@@ -346,38 +345,33 @@ export class MiningBehavior {
     }
   }
 
-  async quarryFromQueue(domainBot: Bot, queue: QuarryQueue, onFull?: DepositFn): Promise<void> {
+  /** Digs these blocks, skipping what is already empty. Returns the ones it could not dig. */
+  async quarry(domainBot: Bot, positions: Vec3[], onFull?: DepositFn): Promise<Vec3[]> {
     const mfBot = domainBot.handle as MineflayerBot | null;
-    if (!mfBot) return;
+    if (!mfBot) return positions;
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mcData = require('minecraft-data')(mfBot.version);
-    mfBot.pathfinder.setMovements(createMovements(mfBot));
-    domainBot.setState(BotState.MOVING);
+    const missed: Vec3[] = [];
 
-    while (!queue.isEmpty()) {
+    for (const pos of positions) {
       if (onFull && isInventoryFull(mfBot)) {
         console.log(`[Quarry] ${domainBot.username}: inventory full — depositing`);
         await onFull(domainBot);
-        mfBot.pathfinder.setMovements(createMovements(mfBot));
       }
-
-      const pos = queue.next();
-      if (!pos) break;
-
+      if (!mfBot.blockAt(pos)) {
+        // Too far away for the server to have sent this part of the world
+        const distance = mfBot.entity.position.xzDistanceTo(pos);
+        await goTo(mfBot, new goals.GoalNearXZ(pos.x, pos.z, 16), 30_000 + distance * 600);
+      }
       const block = mfBot.blockAt(pos);
-      if (!block || block.name === 'air' || block.name === 'cave_air') continue;
+      if (block && (block.boundingBox === 'empty' || !block.diggable)) continue;
 
-      const mined = await this.safeDig(mfBot, domainBot.username, pos, block.name, mcData);
-      if (mined) {
-        queue.markDone();
-        console.log(`[Quarry] ${domainBot.username}: mined [${queue.progress}]`);
-        mfBot.pathfinder.setMovements(createMovements(mfBot));
-      } else {
-        queue.putBack(pos);
-      }
+      const isSafe = block && !touchesLava(mfBot, pos) && !isBlockUnderwater(mfBot, pos);
+      if (!isSafe || !await this.safeDig(mfBot, domainBot.username, pos, block.name, mcData)) missed.push(pos);
+      await escapeWaterIfNeeded(mfBot, domainBot.username);
     }
-
-    domainBot.setState(BotState.CONNECTED);
+    if (missed.length > 0) console.warn(`[Quarry] ${domainBot.username}: could not dig ${missed.length} of ${positions.length} blocks`);
+    return missed;
   }
 }

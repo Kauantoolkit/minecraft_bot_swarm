@@ -1,10 +1,7 @@
 import { Bot } from '../../domain/entities/Bot';
-import { QuarryQueue } from '../mining/QuarryQueue';
-import { SwarmIntel } from '../../application/SwarmIntel';
-import { PlayerRelationshipStore } from '../../domain/value-objects/PlayerRelationship';
+import { RelationshipData } from '../../domain/value-objects/PlayerRelationship';
 import { ConnectionOptions } from '../network/NetworkProvider';
 import { Vec3 } from 'vec3';
-import type { DepositFn } from './behaviors/MiningBehavior';
 
 /**
  * Abstraction over bot command dispatch.
@@ -18,6 +15,7 @@ export interface IBotAdapter {
   spawn(bot: Bot, options: ConnectionOptions): Promise<void>;
   disconnect(bot: Bot): void;
   getMode(bot: Bot): string;
+  positionOf(bot: Bot): Vec3 | null;
 
   // Movement
   moveTo(bot: Bot, x: number, y: number, z: number): Promise<void>;
@@ -29,20 +27,23 @@ export interface IBotAdapter {
 
   // Combat
   attack(bot: Bot, targetUsername: string): void;
-  pvp(bot: Bot, targetUsernames: string[], intel?: SwarmIntel, relations?: PlayerRelationshipStore): void;
+  /** Who the bots may attack in the modes below. Applies to the ones already on too. */
+  shareRelations(relations: RelationshipData): void;
+  pvp(bot: Bot, targetUsernames: string[]): void;
   stopPvp(bot: Bot): void;
-  guard(bot: Bot, x: number, y: number, z: number, radius: number, excludeUsernames: string[], relations?: PlayerRelationshipStore): void;
+  guard(bot: Bot, x: number, y: number, z: number, radius: number, excludeUsernames: string[]): void;
   stopGuard(bot: Bot): void;
-  bodyguard(bot: Bot, protectedUsername: string, radius: number, swarmUsernames: string[], relations?: PlayerRelationshipStore, intel?: SwarmIntel): void;
+  bodyguard(bot: Bot, protectedUsername: string, radius: number, swarmUsernames: string[]): void;
   startDefend(bot: Bot, radius: number): void;
   stopDefend(bot: Bot): void;
   avoid(bot: Bot, targetUsernames: string[], triggerRadius: number): void;
   stopAvoid(bot: Bot): void;
 
-  // Resources
-  collect(bot: Bot, blockName: string, count: number, onFull?: DepositFn): Promise<void>;
-  collectVein(bot: Bot, blockName: string, count: number, onFull?: DepositFn): Promise<void>;
-  quarryFromQueue(bot: Bot, queue: QuarryQueue, onFull?: DepositFn): Promise<void>;
+  // Resources. With a chest, the bot empties its bag there and goes on
+  collect(bot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void>;
+  collectVein(bot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void>;
+  /** Digs these blocks. Returns the ones it could not dig. */
+  quarry(bot: Bot, positions: Vec3[], chestPos?: Vec3): Promise<Vec3[]>;
   depositAll(bot: Bot, chestPos: Vec3): Promise<void>;
   withdraw(bot: Bot, chestPos: Vec3, itemName: string, count: number): Promise<number>;
 

@@ -3,9 +3,9 @@ import { pathfinder } from 'mineflayer-pathfinder';
 import { Bot } from '../../domain/entities/Bot';
 import { BotState } from '../../domain/value-objects/BotState';
 import { ConnectionOptions } from '../network/NetworkProvider';
-import { QuarryQueue } from '../mining/QuarryQueue';
 import { SwarmIntel } from '../../application/SwarmIntel';
-import { PlayerRelationshipStore } from '../../domain/value-objects/PlayerRelationship';
+import { hasStoneGear } from '../../domain/value-objects/CarryPolicy';
+import { PlayerRelationshipStore, RelationshipData } from '../../domain/value-objects/PlayerRelationship';
 import { BotMeta, MetaStore } from './BotMeta';
 import { ts } from './utils';
 import { installPhysicsPatches, createMovements, fixVelocityPackets } from './physics/PhysicsPatch';
@@ -46,6 +46,7 @@ export class MineflayerAdapter implements IBotAdapter {
   );
   private readonly travelBehavior    = new TravelBehavior();
   private readonly chaseBehavior     = new ChaseBehavior();
+  private readonly relations         = new PlayerRelationshipStore();
 
   private getMeta(bot: Bot): BotMeta {
     return this.metaStore.get(bot);
@@ -198,24 +199,28 @@ export class MineflayerAdapter implements IBotAdapter {
     this.combatBehavior.attack(domainBot, targetUsername);
   }
 
-  pvp(domainBot: Bot, targetUsernames: string[], intel?: SwarmIntel, relations?: PlayerRelationshipStore): void {
-    this.combatBehavior.pvp(domainBot, targetUsernames, intel, relations);
+  shareRelations(relations: RelationshipData): void {
+    this.relations.replaceWith(relations);
+  }
+
+  pvp(domainBot: Bot, targetUsernames: string[]): void {
+    this.combatBehavior.pvp(domainBot, targetUsernames, undefined, this.relations);
   }
 
   stopPvp(domainBot: Bot): void {
     this.combatBehavior.stopPvp(domainBot);
   }
 
-  guard(domainBot: Bot, x: number, y: number, z: number, radius: number, excludeUsernames: string[], relations?: PlayerRelationshipStore): void {
-    this.guardBehavior.guard(domainBot, x, y, z, radius, excludeUsernames, relations);
+  guard(domainBot: Bot, x: number, y: number, z: number, radius: number, excludeUsernames: string[]): void {
+    this.guardBehavior.guard(domainBot, x, y, z, radius, excludeUsernames, this.relations);
   }
 
   stopGuard(domainBot: Bot): void {
     this.guardBehavior.stopGuard(domainBot);
   }
 
-  bodyguard(domainBot: Bot, protectedUsername: string, radius: number, swarmUsernames: string[], relations?: PlayerRelationshipStore, intel?: SwarmIntel): void {
-    this.guardBehavior.bodyguard(domainBot, protectedUsername, radius, swarmUsernames, relations, intel);
+  bodyguard(domainBot: Bot, protectedUsername: string, radius: number, swarmUsernames: string[]): void {
+    this.guardBehavior.bodyguard(domainBot, protectedUsername, radius, swarmUsernames, this.relations);
   }
 
   startDefend(domainBot: Bot, radius: number): void {
@@ -226,16 +231,23 @@ export class MineflayerAdapter implements IBotAdapter {
     this.defendBehavior.stop(domainBot);
   }
 
-  collect(domainBot: Bot, blockName: string, count: number, onFull?: DepositFn, scaffold = false): Promise<void> {
-    return this.miningBehavior.collect(domainBot, blockName, count, onFull, scaffold);
+  collect(domainBot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void> {
+    return this.miningBehavior.collect(domainBot, blockName, count, this.depositTo(chestPos));
   }
 
-  collectVein(domainBot: Bot, blockName: string, count: number, onFull?: DepositFn): Promise<void> {
-    return this.miningBehavior.collectVein(domainBot, blockName, count, onFull);
+  collectVein(domainBot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void> {
+    return this.miningBehavior.collectVein(domainBot, blockName, count, this.depositTo(chestPos));
   }
 
-  quarryFromQueue(domainBot: Bot, queue: QuarryQueue, onFull?: DepositFn): Promise<void> {
-    return this.miningBehavior.quarryFromQueue(domainBot, queue, onFull);
+  async quarry(domainBot: Bot, positions: Vec3[], chestPos?: Vec3): Promise<Vec3[]> {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    // Tools wear out, and stone dug by hand drops nothing
+    if (mfBot && !hasStoneGear(mfBot.inventory.items())) await this.gearUp(domainBot);
+    return this.miningBehavior.quarry(domainBot, positions, this.depositTo(chestPos));
+  }
+
+  private depositTo(chestPos?: Vec3): DepositFn | undefined {
+    return chestPos && (bot => this.depositAll(bot, chestPos));
   }
 
   depositAll(domainBot: Bot, chestPos: Vec3): Promise<void> {
@@ -322,6 +334,10 @@ export class MineflayerAdapter implements IBotAdapter {
 
   chase(domainBot: Bot, target: string, bearing: number, intel: SwarmIntel, mayStrike: () => boolean): Promise<void> {
     return this.chaseBehavior.chase(domainBot, target, bearing, intel, mayStrike);
+  }
+
+  positionOf(domainBot: Bot): Vec3 | null {
+    return (domainBot.handle as MineflayerBot | null)?.entity?.position ?? null;
   }
 
   /** Where a player is, if this bot can see them from here. */

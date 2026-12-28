@@ -4,7 +4,7 @@ import { TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 
-const DEFEND_RADIUS = 12;
+export const DEFEND_RADIUS = 12;
 
 /**
  * Per-worker task executor.
@@ -50,6 +50,8 @@ export class TaskRunner {
 
   run(descriptor: TaskDescriptor): Promise<unknown> {
     return this.occupy(descriptor.id, () => {
+      // A mode the operator left on (guard, follow...) would fight the task for the bot
+      this.adapter.stop(this.bot);
       // stop() also turns self-defense off, and no task should run without it
       this.adapter.startDefend(this.bot, DEFEND_RADIUS);
       return this.execute(descriptor);
@@ -135,7 +137,7 @@ export class TaskRunner {
 
       case 'mine': {
         const { blockName, count, chestPos } = d.params;
-        await this.adapter.collect(this.bot, blockName, count, this.depositTo(chestPos));
+        await this.adapter.collect(this.bot, blockName, count, chestPos && toVec3(chestPos));
         break;
       }
 
@@ -143,7 +145,7 @@ export class TaskRunner {
         const { count, chestPos } = d.params;
         const log = this.nearestLog();
         if (!log) throw new Error('No wood nearby');
-        await this.adapter.collect(this.bot, log, count, this.depositTo(chestPos));
+        await this.adapter.collect(this.bot, log, count, chestPos && toVec3(chestPos));
         break;
       }
 
@@ -196,14 +198,9 @@ export class TaskRunner {
     };
     return mfBot.findBlock({ matching: b => /_(log|stem)$/.test(b.name), maxDistance: 64 })?.name ?? null;
   }
-
-  private depositTo(chestPos?: SerializedVec3): (() => Promise<void>) | undefined {
-    if (!chestPos) return undefined;
-    return () => this.adapter.depositAll(this.bot, toVec3(chestPos));
-  }
 }
 
-function toVec3(v: SerializedVec3): Vec3 {
+export function toVec3(v: SerializedVec3): Vec3 {
   return new Vec3(v.x, v.y, v.z);
 }
 

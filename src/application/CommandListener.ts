@@ -1,6 +1,7 @@
 import readline from 'readline';
 import fs from 'fs';
 import path from 'path';
+import { Vec3 } from 'vec3';
 import { SwarmController } from './SwarmController';
 import { BotManager } from './BotManager';
 import { BotGroupStore } from './BotGroupStore';
@@ -243,11 +244,12 @@ export class CommandListener {
           ? args.filter((_, i) => i !== storeIdx && i !== storeIdx + 1)
           : args;
         const nums = coordArgs.map(Number);
-        if (nums.length < 6 || nums.some(isNaN)) {
+        if (nums.length !== 6 || !nums.every(Number.isInteger)) {
           console.log('Usage: quarry <x1> <y1> <z1> <x2> <y2> <z2> [--store <label>]');
           break;
         }
-        this.controller.quarryAll(...(nums as [number,number,number,number,number,number]), storageLabel, target);
+        const [x1, y1, z1, x2, y2, z2] = nums;
+        this.controller.quarryAll(new Vec3(x1, y1, z1), new Vec3(x2, y2, z2), storageLabel, target);
         break;
       }
 
@@ -261,8 +263,6 @@ export class CommandListener {
             if (!label || isNaN(x) || isNaN(y) || isNaN(z)) {
               console.log('Usage: store register <label> <x> <y> <z>');
             } else {
-              // eslint-disable-next-line @typescript-eslint/no-require-imports
-              const { Vec3 } = require('vec3');
               this.controller.storage.register(label, new Vec3(x, y, z));
             }
             break;

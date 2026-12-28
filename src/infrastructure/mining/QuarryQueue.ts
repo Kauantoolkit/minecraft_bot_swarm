@@ -1,49 +1,64 @@
 import { Vec3 } from 'vec3';
 
+/** After this many tries by any bot, the block is left behind. */
+const MAX_ATTEMPTS = 3;
+
+/** The blocks of a cuboid, handed out in small batches to the bots digging it. */
 export class QuarryQueue {
-  private positions: Vec3[] = [];
-  private completed = 0;
-  private _total = 0;
+  readonly total: number;
+  private readonly fresh: Iterator<Vec3>;
+  private issued = 0;
+  private returned: Vec3[] = [];
+  private readonly attempts = new Map<string, number>();
+  private abandoned = 0;
 
-  /** Fill queue with every block position inside the bounding box. */
-  load(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): void {
-    this.positions = [];
-    this.completed = 0;
+  constructor(from: Vec3, to: Vec3) {
+    const min = from.min(to);
+    const max = from.max(to);
+    this.total = (max.x - min.x + 1) * (max.y - min.y + 1) * (max.z - min.z + 1);
+    this.fresh = topDown(min, max);
+  }
 
-    const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
-    const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
-    const minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
-
-    // Layer-by-layer top-down so the bot never mines its own floor
-    for (let y = maxY; y >= minY; y--) {
-      for (let x = minX; x <= maxX; x++) {
-        for (let z = minZ; z <= maxZ; z++) {
-          this.positions.push(new Vec3(x, y, z));
-        }
-      }
+  /** The next blocks to dig. Empty when there is nothing left to hand out. */
+  take(count: number): Vec3[] {
+    const batch: Vec3[] = [];
+    while (batch.length < count) {
+      const next = this.fresh.next();
+      if (next.done) break;
+      this.issued++;
+      batch.push(next.value);
     }
-
-    this._total = this.positions.length;
-    console.log(`[QuarryQueue] ${this._total} blocks to mine (${maxX - minX + 1}x${maxY - minY + 1}x${maxZ - minZ + 1})`);
+    // Blocks nobody could dig wait for the end, when their surroundings have changed
+    return batch.length > 0 ? batch : this.returned.splice(0, count);
   }
 
-  next(): Vec3 | undefined {
-    return this.positions.shift();
+  /** Blocks a bot tried and could not dig. */
+  reportMissed(positions: Vec3[]): void {
+    for (const pos of positions) {
+      const key = pos.toString();
+      const attempts = (this.attempts.get(key) ?? 0) + 1;
+      this.attempts.set(key, attempts);
+      if (attempts < MAX_ATTEMPTS) this.returned.push(pos);
+      else this.abandoned++;
+    }
   }
 
-  /** Return a position to the front so another bot can retry it. */
-  putBack(pos: Vec3): void {
-    this.positions.unshift(pos);
+  /** Blocks of a bot that left before finishing its batch. */
+  giveBack(positions: Vec3[]): void {
+    this.returned.push(...positions);
   }
 
-  /** Call after a block is successfully mined to advance progress counter. */
-  markDone(): void {
-    this.completed++;
+  /** Blocks that nobody dug: not handed out, returned or given up on. */
+  get remaining(): number {
+    return this.total - this.issued + this.returned.length + this.abandoned;
   }
+}
 
-  isEmpty(): boolean { return this.positions.length === 0; }
-  get remaining(): number { return this.positions.length; }
-  get total(): number { return this._total; }
-  get progress(): string { return `${this.completed}/${this._total}`; }
-  clear(): void { this.positions = []; }
+/** Layer by layer from the top, so no bot digs the floor under the others. */
+function* topDown(min: Vec3, max: Vec3): Generator<Vec3> {
+  for (let y = max.y; y >= min.y; y--) {
+    for (let x = min.x; x <= max.x; x++) {
+      for (let z = min.z; z <= max.z; z++) yield new Vec3(x, y, z);
+    }
+  }
 }

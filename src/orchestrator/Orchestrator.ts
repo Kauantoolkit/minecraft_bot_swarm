@@ -35,7 +35,8 @@ const TRAVEL_HEALTH = 14;
  *
  * The Orchestrator is *paused* whenever the operator manually issues a command
  * (WorkerCommandAdapter fires any operator cmd → Orchestrator.pause(botId)).
- * The bot re-enters autonomous mode after a configurable quiet period.
+ * The bot re-enters autonomous mode after a quiet period, or after `stop` when
+ * the command is one that has no end of its own (see holdBot).
  */
 export class Orchestrator {
   private readonly state: GlobalState = createGlobalState();
@@ -43,7 +44,7 @@ export class Orchestrator {
   private taskCounter = 0;
 
   /** Bots whose autonomous assignment is suspended (manual override active). */
-  private readonly paused = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly paused = new Map<string, ReturnType<typeof setTimeout> | null>();
 
   readonly terrain = new TerrainMap();
   private readonly colony = new Colony();
@@ -173,6 +174,12 @@ export class Orchestrator {
     this.paused.set(botId, t);
   }
 
+  /** Like pauseBot, but with no time limit: for orders that last until `stop`. */
+  holdBot(botId: string): void {
+    this.resumeBot(botId);
+    this.paused.set(botId, null);
+  }
+
   resumeBot(botId: string): void {
     const existing = this.paused.get(botId);
     if (existing) clearTimeout(existing);
@@ -258,11 +265,16 @@ export class Orchestrator {
     for (const bot of onlineBots) {
       const rec = this.state.bots.get(bot.id);
       if (!rec?.base) continue;
-      if (this.paused.has(bot.id)) continue;
+      const current = this.activeTasks.get(bot.id)?.type;
+      // Whatever a bot is doing at dusk, shelter comes first
+      const lateForShelter = isNight(rec.timeOfDay) && current !== 'shelter';
+      if (this.paused.has(bot.id)) {
+        // An order like digging can go on in the morning; one that lasts until `stop` cannot wait
+        const isHeld = this.paused.get(bot.id) === null;
+        if (lateForShelter && !isHeld && rec.taskStatus === 'running') this.adapter.cancelTask(bot.id);
+        continue;
+      }
       if (rec.taskStatus === 'running') {
-        const current = this.activeTasks.get(bot.id)?.type;
-        // Whatever a bot is doing at dusk, shelter comes first
-        const lateForShelter = isNight(rec.timeOfDay) && current !== 'shelter';
         const joinedOrLeftHunt = !isNight(rec.timeOfDay) && (current === 'chase') !== !!this.manhunt.assignmentOf(bot.id);
         if (lateForShelter || joinedOrLeftHunt) this.adapter.cancelTask(bot.id);
         continue;

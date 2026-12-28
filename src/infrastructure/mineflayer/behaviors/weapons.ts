@@ -1,4 +1,5 @@
 import { Bot as MineflayerBot } from 'mineflayer';
+import { Entity } from 'prismarine-entity';
 
 const MATERIALS = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'];
 
@@ -24,4 +25,20 @@ export async function equipBestWeapon(mfBot: MineflayerBot): Promise<void> {
     if (mfBot.heldItem?.name !== name) await mfBot.equip(weapon, 'hand');
     return;
   }
+}
+
+const MELEE_RANGE = 3.2;
+const nextSwingAt = new WeakMap<MineflayerBot, number>();
+
+/** Hits the target if it is within reach and the weapon has recharged. Safe to call every tick. */
+export function swingAt(mfBot: MineflayerBot, target: Entity): void {
+  if (Date.now() < (nextSwingAt.get(mfBot) ?? 0)) return;
+  if (target.position.distanceTo(mfBot.entity.position) > MELEE_RANGE) return;
+  nextSwingAt.set(mfBot, Infinity); // until this swing is over
+  const swing = async (): Promise<void> => {
+    await equipBestWeapon(mfBot);
+    await mfBot.lookAt(target.position.offset(0, (target.height ?? 1.8) * 0.8, 0), true);
+    mfBot.attack(target);
+  };
+  swing().catch(() => {}).finally(() => nextSwingAt.set(mfBot, Date.now() + attackDelayMs(mfBot)));
 }

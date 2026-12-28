@@ -79,6 +79,7 @@ export class MovementBehavior {
           const delay = 3000 * noPathRetry;
           console.warn(`[${ts()}][Follow] ${domainBot.username}: noPath → retry ${noPathRetry}/5 in ${delay / 1000}s`);
           setTimeout(() => {
+            if (meta.followPathUpdateListener !== onPathUpdate) return; // stopped meanwhile
             const entity = mfBot.players[targetUsername]?.entity;
             if (entity) {
               console.log(`[${ts()}][Follow] ${domainBot.username}: retrying GoalFollow after noPath`);
@@ -96,11 +97,6 @@ export class MovementBehavior {
     };
     (mfBot as NodeJS.EventEmitter).on('path_update', onPathUpdate);
     meta.followPathUpdateListener = onPathUpdate;
-
-    mfBot.on('goal_reached', () =>
-      console.log(`[${ts()}][Follow] ${domainBot.username}: goal_reached (within 2 of ${targetUsername})`));
-    mfBot.on('path_stop', () =>
-      console.log(`[${ts()}][Follow] ${domainBot.username}: path_stop event fired`));
 
     const tick = (): void => {
       if (++scanTick % 10 !== 0) return; // check at 2 Hz

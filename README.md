@@ -70,12 +70,14 @@ Com 6 bots num servidor vanilla 1.21.1 local, que juntos ocuparam cerca de 1,1 G
 
 - Num mundo novo e sem comando manual, terminaram com duas bases de três bots, cada uma com seu baú, e amanheceram sem mortes. O servidor caiu no meio dessa noite, e o teste continuou do último save.
 - Num teste de caça com os bots já equipados, quatro derrubaram um jogador simulado que revidava, sem baixas, e outro que fugia, em cerca de dois minutos. Contra um com armadura de ferro e espada de diamante, venceram, mas perderam dois bots.
+- Seis bots escavaram juntos um bloco de 5 × 2 × 8, e a contagem no servidor deu os 80 lugares vazios.
+- Dois bots de guarda atacaram o jogador da lista de inimigos e deixaram em paz o amigo e o neutro que estavam por perto.
 
 ## Limites
 
 - Não há testes automatizados: as verificações acima foram feitas rodando.
 - A colônia para na idade da pedra. Não funde ferro nem planta por conta própria.
-- `quarry` ainda não funciona, e amigos e inimigos cadastrados ainda não mudam quem os bots atacam.
+- Uma escavação grande (`quarry`) para ao anoitecer. O mesmo comando, de manhã, continua de onde parou.
 - Modo proxy e mais de 6 bots não foram testados nesta versão.
 
 ## Uso responsável

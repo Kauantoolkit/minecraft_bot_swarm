@@ -6,6 +6,7 @@ import { SwarmIntel } from '../../../application/SwarmIntel';
 import { PlayerRelationshipStore } from '../../../domain/value-objects/PlayerRelationship';
 import { MetaStore } from '../BotMeta';
 import { createMovements } from '../physics/PhysicsPatch';
+import { swingAt } from './weapons';
 
 export class CombatBehavior {
   constructor(private readonly meta: MetaStore) {}
@@ -64,9 +65,7 @@ export class CombatBehavior {
           mfBot.pathfinder.setGoal(new goals.GoalFollow(found.entity, 1), true);
         }
 
-        if (found.entity.position.distanceTo(mfBot.entity.position) < 3.5) {
-          mfBot.attack(found.entity);
-        }
+        swingAt(mfBot, found.entity);
         return;
       }
 

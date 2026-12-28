@@ -3,13 +3,10 @@ import { Worker } from 'worker_threads';
 import { EventEmitter } from 'events';
 import { Bot } from '../domain/entities/Bot';
 import { BotState } from '../domain/value-objects/BotState';
-import { QuarryQueue } from '../infrastructure/mining/QuarryQueue';
-import { SwarmIntel } from '../application/SwarmIntel';
-import { PlayerRelationshipStore } from '../domain/value-objects/PlayerRelationship';
+import { RelationshipData } from '../domain/value-objects/PlayerRelationship';
 import { ConnectionOptions } from '../infrastructure/network/NetworkProvider';
 import { IBotAdapter } from '../infrastructure/mineflayer/IBotAdapter';
 import { Vec3 } from 'vec3';
-import type { DepositFn } from '../infrastructure/mineflayer/behaviors/MiningBehavior';
 import type {
   MainToWorkerMsg,
   WorkerToMainMsg,
@@ -17,6 +14,11 @@ import type {
   TaskDescriptor,
   SerializedVec3,
 } from '../ipc/messages';
+
+/** Commands that have no end of their own: they last until `stop` or another command. */
+const LASTING_MODES = new Set<MainToWorkerMsg['type']>([
+  'CMD_FOLLOW', 'CMD_PVP', 'CMD_GUARD', 'CMD_BODYGUARD', 'CMD_DEFEND', 'CMD_AVOID', 'CMD_FARM', 'CMD_EXPLORE',
+]);
 
 /**
  * WorkerCommandAdapter — main-thread half of the worker IPC bridge.
@@ -32,6 +34,7 @@ import type {
  *   'task_failed'    (botId: string, taskId: string, error: string, retryable: boolean)
  *   'player_spotted' (botId: string, target: string, position: SerializedVec3)
  *   'terrain_seen'   (cells: TerrainCell[])
+ *   'cmd_override'   (botId: string, untilStopped: boolean)
  *   'chat_msg'       (botId: string, username: string, message: string)
  *   'disconnected'   (botId: string, reason: string)
  */
@@ -40,6 +43,7 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
   private static readonly RESTART_DELAY_MS = 5_000;
   private readonly workers   = new Map<string, Worker>();
   private readonly snapshots = new Map<string, BotSnapshot>();
+  private relations: RelationshipData | null = null;
   private reqCounter = 0;
   private readonly pending = new Map<
     string,
@@ -76,6 +80,7 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
 
       const worker = new Worker(workerPath, workerOptions);
       this.workers.set(domainBot.id, worker);
+      if (this.relations) worker.postMessage({ type: 'RELATIONS', relations: this.relations } satisfies MainToWorkerMsg);
       domainBot.setState(BotState.CONNECTING);
 
       let settled = false;
@@ -198,6 +203,11 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
     return this.snapshots.get(bot.id)?.mode ?? 'idle';
   }
 
+  positionOf(bot: Bot): Vec3 | null {
+    const position = this.snapshots.get(bot.id)?.position;
+    return position ? new Vec3(position.x, position.y, position.z) : null;
+  }
+
   getSnapshot(botId: string): BotSnapshot | undefined {
     return this.snapshots.get(botId);
   }
@@ -207,7 +217,7 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
   private send(botId: string, msg: MainToWorkerMsg): void {
     // The operator takes over: autonomous work has to let go of the bot first
     if (msg.type.startsWith('CMD_') && msg.type !== 'CMD_SAY') {
-      this.emit('cmd_override', botId);
+      this.emit('cmd_override', botId, LASTING_MODES.has(msg.type));
       this.cancelTask(botId);
     }
     this.workers.get(botId)?.postMessage(msg);
@@ -268,7 +278,12 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
     this.send(bot.id, { type: 'CMD_ATTACK', username: targetUsername });
   }
 
-  pvp(bot: Bot, targetUsernames: string[], _intel?: SwarmIntel, _rel?: PlayerRelationshipStore): void {
+  shareRelations(relations: RelationshipData): void {
+    this.relations = relations;
+    for (const botId of this.workers.keys()) this.send(botId, { type: 'RELATIONS', relations });
+  }
+
+  pvp(bot: Bot, targetUsernames: string[]): void {
     this.send(bot.id, { type: 'CMD_PVP', usernames: targetUsernames });
   }
 
@@ -276,7 +291,7 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
     this.send(bot.id, { type: 'CMD_STOP_PVP' });
   }
 
-  guard(bot: Bot, x: number, y: number, z: number, radius: number, excludeUsernames: string[], _rel?: PlayerRelationshipStore): void {
+  guard(bot: Bot, x: number, y: number, z: number, radius: number, excludeUsernames: string[]): void {
     this.send(bot.id, { type: 'CMD_GUARD', x, y, z, radius, excludeUsernames });
   }
 
@@ -284,7 +299,7 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
     this.send(bot.id, { type: 'CMD_STOP_GUARD' });
   }
 
-  bodyguard(bot: Bot, protectedUsername: string, radius: number, swarmUsernames: string[], _rel?: PlayerRelationshipStore, _intel?: SwarmIntel): void {
+  bodyguard(bot: Bot, protectedUsername: string, radius: number, swarmUsernames: string[]): void {
     this.send(bot.id, { type: 'CMD_BODYGUARD', protectedUsername, radius, swarmUsernames });
   }
 
@@ -306,24 +321,27 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
 
   // ── Resources ─────────────────────────────────────────────────────────────
 
-  collect(bot: Bot, blockName: string, count: number, _onFull?: DepositFn): Promise<void> {
-    return this.sendAsync(bot.id, reqId => ({ type: 'CMD_COLLECT', reqId, blockName, count }));
+  collect(bot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void> {
+    return this.sendAsync(bot.id, reqId => ({
+      type: 'CMD_COLLECT', reqId, blockName, count, chestPos: chestPos && serialize(chestPos),
+    }));
   }
 
-  collectVein(bot: Bot, blockName: string, count: number, _onFull?: DepositFn): Promise<void> {
-    return this.sendAsync(bot.id, reqId => ({ type: 'CMD_COLLECT_VEIN', reqId, blockName, count }));
+  collectVein(bot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void> {
+    return this.sendAsync(bot.id, reqId => ({
+      type: 'CMD_COLLECT_VEIN', reqId, blockName, count, chestPos: chestPos && serialize(chestPos),
+    }));
   }
 
-  quarryFromQueue(_bot: Bot, _queue: QuarryQueue, _onFull?: DepositFn): Promise<void> {
-    // TODO: serialize quarry regions and dispatch
-    return Promise.resolve();
+  async quarry(bot: Bot, positions: Vec3[], chestPos?: Vec3): Promise<Vec3[]> {
+    const missed = await this.sendAsync<SerializedVec3[]>(bot.id, reqId => ({
+      type: 'CMD_QUARRY', reqId, positions: positions.map(serialize), chestPos: chestPos && serialize(chestPos),
+    }));
+    return missed.map(({ x, y, z }) => new Vec3(x, y, z));
   }
 
   depositAll(bot: Bot, chestPos: Vec3): Promise<void> {
-    return this.sendAsync(bot.id, reqId => ({
-      type: 'CMD_DEPOSIT_ALL', reqId,
-      chestPos: { x: chestPos.x, y: chestPos.y, z: chestPos.z },
-    }));
+    return this.sendAsync(bot.id, reqId => ({ type: 'CMD_DEPOSIT_ALL', reqId, chestPos: serialize(chestPos) }));
   }
 
   withdraw(bot: Bot, chestPos: Vec3, itemName: string, count: number): Promise<number> {
@@ -394,11 +412,8 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
       reqId => ({ type: 'CMD_SCAN_STORAGE', reqId, x, y, z, radius }),
     );
   }
+}
 
-  /** Push the current swarm username list to all workers (for bodyguard/guard exclusion). */
-  broadcastSwarmUsernames(usernames: string[]): void {
-    for (const botId of this.workers.keys()) {
-      this.send(botId, { type: 'SWARM_USERNAMES', usernames });
-    }
-  }
+function serialize({ x, y, z }: Vec3): SerializedVec3 {
+  return { x, y, z };
 }

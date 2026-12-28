@@ -10,6 +10,8 @@ import { MetaStore } from '../BotMeta';
 import { createMovements } from '../physics/PhysicsPatch';
 import { ts } from '../utils';
 import { HOSTILE_MOBS, AERIAL_MOBS } from './constants';
+import { runtimeOf } from './navigation';
+import { swingAt } from './weapons';
 
 export class GuardBehavior {
   constructor(private readonly meta: MetaStore) {}
@@ -32,7 +34,9 @@ export class GuardBehavior {
     if (meta.guardListener) mfBot.removeListener('physicsTick', meta.guardListener);
 
     mfBot.pathfinder.setMovements(createMovements(mfBot));
-    mfBot.pathfinder.setGoal(new goals.GoalBlock(x, y, z));
+    // Near and not on it: several bots may be guarding the same block
+    const post = new goals.GoalNear(x, y, z, 2);
+    mfBot.pathfinder.setGoal(post);
 
     const guardPos = new Vec3(x, y, z);
     type GuardState = 'moving-to-post' | 'idle' | 'chasing';
@@ -44,12 +48,13 @@ export class GuardBehavior {
 
     const tick = (): void => {
       if (!mfBot.entity?.position) return;
+      // Self-defense took over because of a mob
+      if (runtimeOf(mfBot).inCombat || runtimeOf(mfBot).surfacing) return;
       type AnyEntity = MineflayerBot['entity'] & { username?: string; type?: string };
 
-      // Attack is cheap — check every tick when chasing
       if (guardState === 'chasing' && lastIntruderId !== null) {
         const e = mfBot.entities[lastIntruderId] as AnyEntity | undefined;
-        if (e && e.position.distanceTo(mfBot.entity.position) < 3.5) mfBot.attack(e);
+        if (e) swingAt(mfBot, e);
       }
 
       // Scan for threats every 10 ticks (2 Hz) — entity scan is expensive
@@ -67,23 +72,20 @@ export class GuardBehavior {
       }) as AnyEntity | undefined;
 
       if (intruder) {
-        if (guardState !== 'chasing' || intruder.id !== lastIntruderId) {
+        // A fight with a mob in between leaves the bot without a goal
+        if (guardState !== 'chasing' || intruder.id !== lastIntruderId || !mfBot.pathfinder.goal) {
           guardState = 'chasing';
           lastIntruderId = intruder.id;
           mfBot.pathfinder.setGoal(new goals.GoalFollow(intruder, 1), true);
         }
-      } else {
-        if (guardState === 'chasing') {
-          lastIntruderId = null;
-          if (mfBot.entity.position.distanceTo(guardPos) > 3) {
-            guardState = 'moving-to-post';
-            mfBot.pathfinder.setGoal(new goals.GoalBlock(x, y, z));
-          } else {
-            guardState = 'idle';
-            mfBot.pathfinder.stop();
-          }
+      } else if (mfBot.entity.position.distanceTo(guardPos) > 4) {
+        if (guardState !== 'moving-to-post' || !mfBot.pathfinder.goal) {
+          guardState = 'moving-to-post';
+          mfBot.pathfinder.setGoal(post);
         }
-        // guardState === 'moving-to-post': nothing to do, goal_reached handles it
+      } else if (guardState !== 'idle') {
+        if (guardState === 'chasing') mfBot.pathfinder.setGoal(null);
+        guardState = 'idle';
       }
     };
 
@@ -186,7 +188,7 @@ export class GuardBehavior {
       // Melee attack every tick while in combat
       if (bgState === 'attacking' && lastThreatId !== null) {
         const t = mfBot.entities[lastThreatId] as AnyEntity | undefined;
-        if (t && t.position.distanceTo(mfBot.entity.position) < 4.0) mfBot.attack(t);
+        if (t) swingAt(mfBot, t);
       }
 
       if (++scanTick % 5 !== 0) return;
@@ -275,9 +277,7 @@ export class GuardBehavior {
       if (mfBot.entity?.position) {
         for (const e of allThreats) {
           if (!AERIAL_MOBS.has((e.name ?? '').toLowerCase())) continue;
-          if (e.position.distanceTo(mfBot.entity.position) < 3.5) {
-            mfBot.attack(e as Parameters<MineflayerBot['attack']>[0]);
-          }
+          swingAt(mfBot, e);
         }
       }
 

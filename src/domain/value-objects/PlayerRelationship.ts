@@ -13,9 +13,9 @@ export type NeutralBehavior = 'ignore' | 'attack' | 'armed';
 
 const WEAPON_SUBSTRINGS = ['sword', 'axe', 'bow', 'crossbow', 'trident', 'mace'];
 
-const SAVE_FILE = path.resolve(process.cwd(), 'relationships.json');
+export const RELATIONSHIPS_FILE = path.resolve(process.cwd(), 'relationships.json');
 
-interface SaveData {
+export interface RelationshipData {
   friends: string[];
   enemies: string[];
   neutralBehavior: NeutralBehavior;
@@ -26,8 +26,26 @@ export class PlayerRelationshipStore {
   private enemies = new Set<string>();
   private neutralBehavior: NeutralBehavior = 'ignore';
 
-  constructor() {
+  /**
+   * The main thread keeps the lists in a file and says when they change.
+   * Each bot thread has a copy without a file, filled by `replaceWith`.
+   */
+  constructor(private readonly file: string | null = null, private readonly onChange?: (data: RelationshipData) => void) {
     this.load();
+  }
+
+  toData(): RelationshipData {
+    return {
+      friends: [...this.friends],
+      enemies: [...this.enemies],
+      neutralBehavior: this.neutralBehavior,
+    };
+  }
+
+  replaceWith(data: RelationshipData): void {
+    this.friends = new Set(data.friends ?? []);
+    this.enemies = new Set(data.enemies ?? []);
+    this.neutralBehavior = data.neutralBehavior ?? 'ignore';
   }
 
   // ─── Mutations ─────────────────────────────────────────────────────────────
@@ -98,21 +116,15 @@ export class PlayerRelationshipStore {
   // ─── Persistence ───────────────────────────────────────────────────────────
 
   private save(): void {
-    const data: SaveData = {
-      friends: [...this.friends],
-      enemies: [...this.enemies],
-      neutralBehavior: this.neutralBehavior,
-    };
-    fs.writeFileSync(SAVE_FILE, JSON.stringify(data, null, 2), 'utf-8');
+    const data = this.toData();
+    if (this.file) fs.writeFileSync(this.file, JSON.stringify(data, null, 2), 'utf-8');
+    this.onChange?.(data);
   }
 
   private load(): void {
-    if (!fs.existsSync(SAVE_FILE)) return;
+    if (!this.file || !fs.existsSync(this.file)) return;
     try {
-      const data: SaveData = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf-8'));
-      this.friends = new Set(data.friends ?? []);
-      this.enemies = new Set(data.enemies ?? []);
-      this.neutralBehavior = data.neutralBehavior ?? 'ignore';
+      this.replaceWith(JSON.parse(fs.readFileSync(this.file, 'utf-8')));
       console.log(`[Relations] Loaded — ${this.friends.size} friends, ${this.enemies.size} enemies, neutral=${this.neutralBehavior}`);
     } catch {
       console.warn('[Relations] Could not load relationships.json — starting fresh');
