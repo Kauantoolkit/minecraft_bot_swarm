@@ -29,6 +29,20 @@ const STRIKING_MS = 8_000;
 const WATCH_MS = 30_000;
 /** Water next to the moat or an odd corner is no reason to never call it finished. */
 const TOLERATED = 12;
+/** Room each one needs to work around the base. */
+const ELBOW_ROOM = 3;
+const OTHERS_MS = 1_000;
+
+/** Whether another one is already working there, and closer to it. */
+function isSomebodyAt(mfBot: MineflayerBot, column: Vec3): boolean {
+  const own = mfBot.entity.position.xzDistanceTo(column);
+  return Object.values(mfBot.entities).some(other => {
+    if (other.type !== 'player' || other.id === mfBot.entity.id || Math.abs(other.position.y - column.y) > ELBOW_ROOM) return false;
+    const distance = other.position.xzDistanceTo(column);
+    if (distance > ELBOW_ROOM) return false;
+    return Math.abs(distance - own) < 0.5 ? (other.username ?? '') < mfBot.username : distance < own;
+  });
+}
 
 function isGateway(site: BaseSite, column: Vec3): boolean {
   return gateSpots(site.center).some(spot => spot.equals(column));
@@ -48,7 +62,7 @@ export class FortBehavior {
     const columns = this.wayAround(site, start);
     const undoneIn = (column: Vec3) => this.moatWork(mfBot, site, column).length + (this.lacksFloor(mfBot, column) ? 1 : 0);
 
-    await this.untilDone(columns, undoneIn, async column => {
+    await this.untilDone(mfBot, columns, undoneIn, async column => {
       await this.standInside(mfBot, site, column);
       // First the strip itself, which the bot stands on to reach the far side of the moat
       for (const cell of this.stripWork(mfBot, site, column)) await this.dig(mfBot, cell);
@@ -66,7 +80,7 @@ export class FortBehavior {
   async raiseWall(domainBot: Bot, site: BaseSite, start: number): Promise<void> {
     const mfBot = this.require(domainBot);
     const columns = this.wayAround(site, start);
-    await this.untilDone(columns, column => this.wallWork(mfBot, site, column).length, async column => {
+    await this.untilDone(mfBot, columns, column => this.wallWork(mfBot, site, column).length, async column => {
       await this.standInside(mfBot, site, column);
       for (const cell of this.wallWork(mfBot, site, column)) {
         await waitForPeace(mfBot);
@@ -261,14 +275,21 @@ export class FortBehavior {
 
   /** Goes around as many times as it helps. Fails when more than `tolerated` blocks are left. */
   private async untilDone(
-    columns: Vec3[], undoneIn: (column: Vec3) => number, work: (column: Vec3) => Promise<void>, tolerated: number,
+    mfBot: MineflayerBot, columns: Vec3[], undoneIn: (column: Vec3) => number, work: (column: Vec3) => Promise<void>, tolerated: number,
   ): Promise<void> {
     let previous = Infinity;
     for (;;) {
-      for (const column of columns) if (undoneIn(column) > 0) await work(column);
+      let leftToOthers = 0;
+      for (const column of columns) {
+        if (undoneIn(column) === 0) continue;
+        if (isSomebodyAt(mfBot, column)) leftToOthers++; else await work(column);
+      }
       const undone = columns.reduce((sum, column) => sum + undoneIn(column), 0);
       if (undone === 0) return;
-      if (undone >= previous) {
+      if (leftToOthers > 0) {
+        await sleep(OTHERS_MS);
+        throwIfCancelled(mfBot);
+      } else if (undone >= previous) {
         if (undone <= tolerated) return;
         throw new Error(`${undone} blocks around the base cannot be reached`);
       }
