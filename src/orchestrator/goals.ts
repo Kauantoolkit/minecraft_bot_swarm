@@ -24,6 +24,9 @@ export interface BaseStatus {
   stored(matches: (name: string) => boolean): number;
 }
 
+/** Digging stone, which by hand takes for ever and drops nothing. */
+export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore']);
+
 export const COOKED_AT_ONCE = 8;
 /** One for each bot that fits in the mine, before the iron goes to armor. */
 const MINERS = 2;
@@ -81,12 +84,19 @@ export function goalsOf(base: BaseStatus): Goal[] {
   want('light', 1, !isLit && torches >= TORCHES);
   want('torches', 1, !isLit && torches < TORCHES && coal >= 1 && logs >= 1);
   want('charcoal', 1, hasFurnace && !isLit && torches < TORCHES && coal === 0 && logs >= 4);
-  // Two down in the mine and the others above. Everybody starts with a full stomach, so the food can wait
-  want('stone', 2, stone < 24);
+  // One down in the mine, one at the trees and the others at the moat, until there is a furnace and light.
+  // Everybody starts with a full stomach, so the food can wait
+  want('stone', isLit ? 2 : 1, stone < 24);
   want('food', Math.ceil(members / 4), hasFurnace && food < members * 2);
-  want('wood', 2, logs < 16);
+  want('wood', isLit ? 2 : 1, logs < 16);
   want('cook', 1, hasFurnace && hasFuel && stored(isRawFood) >= COOKED_AT_ONCE);
-  if (!isLit) return goals;
+  if (!isLit) {
+    want('moat', 2, !built.has('moat'));
+    // With everybody at work and still a pair of hands left
+    want('wood', 2, logs < 32);
+    want('stone', 2, stone < 48);
+    return goals;
+  }
 
   // The wall stands on the strip the moat is dug from, so the moat comes first
   const hasMoat = built.has('moat');

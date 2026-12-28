@@ -41,6 +41,8 @@ const REFUGE_TRIES = 3;
 const SEARCH_LEG = 50;
 /** To notice trees on the horizon. Further than this may not be loaded. */
 const FAR_SIGHT = 128;
+/** From here on, whoever cuts them finds its own way. */
+const CLOSE_TO_WOOD = 24;
 const SPARE_STICKS = 4; // two more pickaxes along the way
 const PICKAXE_RETRY_MS = 30_000;
 const STICKS: Record<string, number> = { iron_pickaxe: 2, iron_sword: 1 };
@@ -225,7 +227,7 @@ export class SurvivalBehavior {
   async walkToWood(domainBot: Bot, travel: (to: Vec3) => Promise<void>): Promise<void> {
     const mfBot = this.require(domainBot);
     const [tree] = this.trees(mfBot, isLog, FAR_SIGHT);
-    if (tree) await travel(tree);
+    if (tree && tree.xzDistanceTo(mfBot.entity.position) > CLOSE_TO_WOOD) await travel(tree);
     // With a river in between, those on this side are as good
     if (this.trees(mfBot, isLog).length === 0) throw new Error('No way to the trees');
   }

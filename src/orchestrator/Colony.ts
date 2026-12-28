@@ -182,6 +182,14 @@ export class Colony {
     this.save();
   }
 
+  /** Gives up on a place where not even the yard works out, to look for another one around it. */
+  replan(base: Base): void {
+    base.rejected.push(base.center);
+    base.isPlanned = false;
+    base.built = [];
+    this.save();
+  }
+
   /** The planned bases, for the bots to know what not to touch. */
   sites(): SerializedSite[] {
     return this.bases.filter(b => b.isPlanned).map(b => ({ center: b.center }));

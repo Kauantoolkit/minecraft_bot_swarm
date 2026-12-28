@@ -2,7 +2,7 @@ import { IBotRepository } from '../domain/repositories/IBotRepository';
 import { WorkerCommandAdapter } from '../worker/WorkerCommandAdapter';
 import { StorageCache } from '../infrastructure/storage/StorageCache';
 import { GlobalState, BotRecord, createGlobalState, applySnapshot } from './GlobalState';
-import { GoalKey, goalsOf } from './goals';
+import { GoalKey, goalsOf, NEED_PICKAXE } from './goals';
 import { taskForGoal } from './goalTasks';
 import { CHEST_SLOTS, Stock } from './Stock';
 import { GALLERIES, isAtBottom, isInsideWall, MINE_LANES } from '../domain/value-objects/BasePlan';
@@ -11,6 +11,7 @@ import {
 } from './Colony';
 import { Manhunt } from './Manhunt';
 import { ProgressWatch } from './ProgressWatch';
+import { Setbacks } from './Setbacks';
 import { TerrainMap } from './TerrainMap';
 import { assignOutpostRoles } from './RoleSystem';
 import { SwarmIntel } from '../application/SwarmIntel';
@@ -36,7 +37,10 @@ const TRAVEL_HEALTH = 14;
 const CHEST_RETRY_MS = 120_000;
 const LOST_ITEMS_MS = 240_000; // they vanish after 5 minutes, and somebody has to walk there
 const RECOVER_RANGE = 80;
-const RECOVER_DEPTH = 20; // the bottom of a cave takes longer to reach than the items last
+const RECOVER_DEPTH = 8; // further down it is in a cave, with whatever killed the owner
+const DEADLY_RADIUS = 24;
+/** For a pickaxe and the sticks of the other tools. */
+const LOGS_FOR_TOOLS = 3;
 const VALUABLES = new Set(['raw_iron', 'iron_ingot', 'coal']);
 /** How many bots the iron for armor goes to at a time: the size of a hunting pack. */
 const ARMED_FIRST = 4;
@@ -147,6 +151,8 @@ export class Orchestrator {
   private readonly retryChestAt = new Map<string, number>();
   /** Where bots died and left what they carried. */
   private lostItems: Array<{ at: SerializedVec3; since: number }> = [];
+  private readonly deathPlaces: SerializedVec3[] = [];
+  private readonly setbacks = new Setbacks();
 
   constructor(
     private readonly adapter: WorkerCommandAdapter,
@@ -176,6 +182,8 @@ export class Orchestrator {
     adapter.on('task_complete', (botId: string, _taskId: string) => {
       const rec = this.state.bots.get(botId);
       if (rec) { rec.taskStatus = 'idle'; rec.failCount = 0; }
+      const goal = this.goalOf.get(botId);
+      if (rec?.base && goal) this.setbacks.clear(rec.base, goal);
       this.adrift.delete(botId);
       this.reviewHunt(botId, true);
       this.reviewArrival(botId);
@@ -232,6 +240,7 @@ export class Orchestrator {
       if (rec && error === WATER_LOST) this.colony.lose(this.baseOf(rec), 'water');
       if (rec && error === 'The furnace is gone') this.colony.lose(this.baseOf(rec), 'furnace');
       if (rec) rec.failCount++;
+      if (rec) this.reportSetback(rec);
       // From a treetop nothing can be reached, and that says nothing about the chest
       if (!this.progress.isStuck(botId)) this.reviewChest(error);
       this.reviewFounding(botId);
@@ -261,7 +270,11 @@ export class Orchestrator {
 
     adapter.on('died', (botId: string, at: SerializedVec3) => {
       console.log(`[Orchestrator] ${botId} died at (${at.x}, ${at.y}, ${at.z})`);
-      this.lostItems.push({ at, since: Date.now() });
+      // Where two of them died nobody goes again, whatever is left there
+      const isNear = (other: SerializedVec3) => flatDistance(other, at) < DEADLY_RADIUS;
+      if (this.deathPlaces.some(isNear)) this.lostItems = this.lostItems.filter(lost => !isNear(lost.at));
+      else this.lostItems.push({ at, since: Date.now() });
+      this.deathPlaces.push(at);
     });
 
     adapter.on('terrain_seen', (cells: TerrainCell[]) => this.terrain.add(cells));
@@ -764,6 +777,21 @@ export class Orchestrator {
     if (error.includes('could not reach')) this.retryChestAt.set(key, Date.now() + CHEST_RETRY_MS);
   }
 
+  /** The second time the same work goes wrong, the plan changes: another place for the base, or something else for a while. */
+  private reportSetback(rec: BotRecord): void {
+    const goal = this.goalOf.get(rec.botId);
+    if (!goal) return;
+    const base = this.baseOf(rec);
+    if (!this.setbacks.report(base.label, goal)) return;
+    if (goal === 'level' && !base.isChosen && this.chestsOf(base).length === 0) {
+      console.warn(`[Orchestrator] ${base.label} does not work at (${base.center.x}, ${base.center.y}, ${base.center.z}): looking for another place`);
+      this.setbacks.clear(base.label, goal);
+      this.colony.replan(base);
+      return;
+    }
+    console.warn(`[Orchestrator] ${goal} is not working out in ${base.label}: leaving it for a while`);
+  }
+
   /** Marks what a finished task added to the base. */
   private reviewBuilding(base: Base, task: TaskDescriptor): void {
     if (task.type === 'level_yard') this.colony.finish(base, 'yard');
@@ -809,7 +837,9 @@ export class Orchestrator {
   /** What a dead bot dropped stays on the ground for 5 minutes, for whoever is close. */
   private recoverTask(rec: BotRecord, id: string): TaskDescriptor | null {
     this.lostItems = this.lostItems.filter(lost => Date.now() - lost.since < LOST_ITEMS_MS);
-    const index = this.lostItems.findIndex(({ at }) => rec.position
+    if (rec.health < TRAVEL_HEALTH) return null;
+    const { center } = this.baseOf(rec);
+    const index = this.lostItems.findIndex(({ at }) => rec.position && at.y >= center.y - RECOVER_DEPTH
       && flatDistance(at, rec.position) <= RECOVER_RANGE && Math.abs(at.y - rec.position.y) <= RECOVER_DEPTH);
     if (index < 0) return null;
     const [{ at }] = this.lostItems.splice(index, 1);
@@ -837,14 +867,22 @@ export class Orchestrator {
     if (this.progress.isStuck(rec.botId)) {
       const { x, y, z } = this.toBlockPos(rec.position!);
       console.warn(`[Orchestrator] ${rec.username} is getting nowhere at (${x}, ${y}, ${z}), last at ${this.activeTasks.get(rec.botId)?.type}`);
+      this.reportSetback(rec);
       return { id, type: 'break_free', params: {} };
     }
     const scouting = this.scoutTask(rec, id, base);
     if (scouting) return scouting;
     // The place comes first, so nobody digs where the base will be
     const isSurveyed = base.isPlanned || this.busyAt(rec, base, (_, task) => task.type === 'survey').length > 0;
-    if (!isSurveyed && !this.isAwayFrom(base, rec) && rec.failCount < MAX_FAILS) {
-      return { id, type: 'survey', params: { near: home, isExact: !!base.isChosen } };
+    // Before there is a base there is no home to be away from
+    const canSurvey = !this.isAwayFrom(base, rec) || (!base.isChosen && base === this.colony.main());
+    if (!isSurveyed && canSurvey && rec.failCount < MAX_FAILS) {
+      return { id, type: 'survey', params: { near: home, isExact: !!base.isChosen, rejected: base.rejected } };
+    }
+    // While one looks for the place, the others bring the first wood
+    if (!base.isPlanned && base === this.colony.main() && rec.failCount < MAX_FAILS) {
+      const wood = this.gatheringTask('wood', rec, id, base);
+      if (wood) return wood;
     }
     if (rec.failCount >= MAX_FAILS) {
       // Whatever it is trying does not work here: go somewhere else and try again
@@ -864,8 +902,13 @@ export class Orchestrator {
     const hasPickaxe = countWhere(rec.inventory, name => name.endsWith('_pickaxe')) > 0;
     const storedStone = this.spare(base, isStone, stoneShort);
     const canUpgrade = storedStone.reduce((sum, { count }) => sum + count, 0) === stoneShort;
-    if (!hasPickaxe || (canUpgrade && !hasStoneGear(rec.inventory))) {
-      const supplies = [...this.spare(base, isLog, 3), ...storedStone];
+    // Tools are made at the table of the base, from the wood in its chest. Until then there is
+    // work for bare hands: the yard, the table, the chest and the wood itself
+    const logs = this.spare(base, isLog, LOGS_FOR_TOOLS);
+    const hasLogs = countWhere(rec.inventory, isLog) + logs.reduce((sum, { count }) => sum + count, 0) >= LOGS_FOR_TOOLS;
+    const canMakePickaxe = !hasPickaxe && this.isSettled(base) && hasLogs;
+    if (canMakePickaxe || (canUpgrade && this.isSettled(base) && !hasStoneGear(rec.inventory))) {
+      const supplies = [...logs, ...storedStone];
       return { id, type: 'gear', params: { supplies, forest: this.forests.get(base.label) } };
     }
     const recovery = this.recoverTask(rec, id);
@@ -1052,7 +1095,9 @@ export class Orchestrator {
     const isResumed = (key: GoalKey) => key === 'stone' && this.lastGoalOf.get(rec.botId) === key;
     goals.sort((a, b) => Number(isResumed(b.key)) - Number(isResumed(a.key)));
 
+    const canDigStone = countWhere(rec.inventory, name => name.endsWith('_pickaxe')) > 0;
     for (const { key, workers } of goals) {
+      if (this.setbacks.isResting(base.label, key) || (NEED_PICKAXE.has(key) && !canDigStone)) continue;
       const others = this.busyAt(rec, base, other => this.goalOf.get(other.botId) === key).length;
       if (others >= workers) continue;
       if (key === 'pickaxe' && hasPickaxe(rec)) continue;

@@ -103,7 +103,7 @@ export type TaskDescriptor =
   | { id: string; type: 'fit_moat';     params: { site: SerializedSite; trapdoor: string; /** Wood for ladders and trapdoors. */ supplies: Supply[] } }
   | { id: string; type: 'flood_moat';   params: { site: SerializedSite; /** A bucket, stone and torches. */ supplies: Supply[] } }
   | { id: string; type: 'harvest_moat'; params: { site: SerializedSite } }
-  | { id: string; type: 'survey';       params: { near: SerializedVec3; /** Right there, and not in the best place around. */ isExact: boolean } }
+  | { id: string; type: 'survey';       params: { near: SerializedVec3; /** Right there, and not in the best place around. */ isExact: boolean; /** Places that did not work out. */ rejected: SerializedVec3[] } }
   | { id: string; type: 'level_yard';   params: { site: SerializedSite; /** Starts from the other end, to meet whoever began first. */ fromEnd: boolean } }
   | { id: string; type: 'dig_moat';     params: { site: SerializedSite; /** Where to begin, from 0 to 1 of the way around. */ start: number } }
   | { id: string; type: 'raise_wall';   params: { site: SerializedSite; start: number; supplies: Supply[] } }

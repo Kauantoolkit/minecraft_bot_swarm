@@ -19,7 +19,7 @@ const FIXTURES = /chest|crafting_table|furnace|torch/;
 /** Building a base: choosing the place, the yard, and what stands in it. */
 export class BaseBehavior {
   /** The flattest dry place around. Returns where the feet go in the middle of it. */
-  survey(domainBot: Bot, near: Vec3, isExact: boolean): Vec3 | null {
+  survey(domainBot: Bot, near: Vec3, isExact: boolean, rejected: Vec3[]): Vec3 | null {
     const mfBot = this.require(domainBot);
     const columns = new Map<string, Ground | null>();
     const columnAt = (x: number, z: number): Ground | null => {
@@ -33,6 +33,7 @@ export class BaseBehavior {
     for (let dx = -SURVEY_RADIUS; dx <= SURVEY_RADIUS; dx += SURVEY_STEP) {
       for (let dz = -SURVEY_RADIUS; dz <= SURVEY_RADIUS; dz += SURVEY_STEP) {
         const [x, z] = [near.x + dx, near.z + dz];
+        if (rejected.some(place => Math.hypot(place.x - x, place.z - z) < FLAT_RADIUS)) continue;
         const area: Ground[] = [];
         let isUsable = true;
         for (let ox = -FLAT_RADIUS; ox <= FLAT_RADIUS && isUsable; ox++) {

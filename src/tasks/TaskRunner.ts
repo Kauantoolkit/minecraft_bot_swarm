@@ -217,11 +217,14 @@ export class TaskRunner {
         await this.adapter.keepWatch(this.bot, toSite(d.params.site));
         break;
 
-      case 'survey':
-        if (d.params.isExact) await this.approach(toVec3(d.params.near));
+      case 'survey': {
+        const { near, isExact, rejected } = d.params;
+        if (isExact) await this.approach(toVec3(near));
         else if (!this.adapter.seesWood(this.bot)) throw new Error(NO_TREES); // nothing to build a colony with
-        this.onSiteFound(await this.adapter.findSite(this.bot, toVec3(d.params.near), d.params.isExact));
+        else await this.adapter.goToWood(this.bot); // the base goes next to the trees
+        this.onSiteFound(await this.adapter.findSite(this.bot, isExact ? toVec3(near) : null, rejected.map(toVec3)));
         break;
+      }
 
       case 'scout':
         if (!await this.adapter.scoutWood(this.bot, d.params.heading)) throw new Error(NO_TREES);
@@ -287,6 +290,9 @@ export class TaskRunner {
       case 'collect_wood': {
         const { count, chestPos, forest } = d.params;
         if (forest) await this.approach(toVec3(forest));
+        // Everybody splits up to look for trees, instead of each one walking in circles
+        if (!this.adapter.seesWood(this.bot)) throw new Error(NO_TREES);
+        await this.adapter.goToWood(this.bot);
         const log = await this.adapter.findWood(this.bot);
         await this.adapter.collect(this.bot, log, count, chestPos && toVec3(chestPos));
         break;

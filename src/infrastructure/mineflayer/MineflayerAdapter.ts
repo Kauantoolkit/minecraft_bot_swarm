@@ -309,14 +309,16 @@ export class MineflayerAdapter implements IBotAdapter {
 
   // ── Building the base ─────────────────────────────────────────────────────
 
-  /** A place for the base. With only water around it goes looking for land. */
-  async findSite(domainBot: Bot, near: Vec3, isExact: boolean): Promise<Vec3> {
-    let site = this.baseBehavior.survey(domainBot, near, isExact);
+  /** A place for the base: at the one picked, or the best around the bot. With only water around it goes looking for land. */
+  async findSite(domainBot: Bot, picked: Vec3 | null, rejected: Vec3[]): Promise<Vec3> {
+    const isExact = picked !== null;
+    const near = picked ?? MetaStore.mfBot(domainBot)!.entity.position.floored();
+    let site = this.baseBehavior.survey(domainBot, near, isExact, rejected);
     const start = Math.random() * Math.PI * 2;
     for (let way = 0; way < WAYS_TO_LAND && !site; way++) {
       const isLand = () => {
         const { position } = MetaStore.mfBot(domainBot)!.entity;
-        site = this.baseBehavior.survey(domainBot, position.floored(), isExact);
+        site = this.baseBehavior.survey(domainBot, position.floored(), isExact, rejected);
         return site !== null;
       };
       await this.travelBehavior.scout(domainBot, start + (way * Math.PI * 2) / WAYS_TO_LAND, isLand).catch((err: Error) => {
@@ -334,8 +336,13 @@ export class MineflayerAdapter implements IBotAdapter {
   /** Ends next to the trees, because everybody else is going to be sent to where it stops. */
   async scoutWood(domainBot: Bot, heading: number): Promise<boolean> {
     const hasFound = await this.travelBehavior.scout(domainBot, heading, () => this.seesWood(domainBot));
-    if (hasFound) await this.survivalBehavior.walkToWood(domainBot, tree => this.travelBehavior.travelTo(domainBot, tree, 12));
+    if (hasFound) await this.goToWood(domainBot);
     return hasFound;
+  }
+
+  /** To the nearest trees in sight, which can be on the horizon. */
+  goToWood(domainBot: Bot): Promise<void> {
+    return this.survivalBehavior.walkToWood(domainBot, tree => this.travelBehavior.travelTo(domainBot, tree, 12));
   }
 
   levelYard(domainBot: Bot, site: BaseSite, fromEnd: boolean): Promise<void> {
