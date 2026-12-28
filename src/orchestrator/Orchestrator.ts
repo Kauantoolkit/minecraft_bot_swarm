@@ -1010,7 +1010,10 @@ export class Orchestrator {
 
   /** Somebody found trees: a colony that has nothing yet settles there, and the others stop looking. */
   private reviewForest(base: Base, at: SerializedVec3): void {
-    this.forests.set(base.label, at);
+    const known = this.forests.get(base.label);
+    // Two of them can find trees at the same time, and the group goes to one place only
+    const isBetter = !known || flatDistance(at, base.center) < flatDistance(known, base.center);
+    if (isBetter) this.forests.set(base.label, at);
     if (!this.woodless.delete(base.label)) return;
     console.log(`[Orchestrator] trees for ${base.label} at (${at.x}, ${at.z})`);
     this.colony.relocate(base, at);
