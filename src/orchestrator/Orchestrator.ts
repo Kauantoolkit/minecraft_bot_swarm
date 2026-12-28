@@ -44,6 +44,9 @@ const LOGS_FOR_TOOLS = 3;
 const VALUABLES = new Set(['raw_iron', 'iron_ingot', 'coal']);
 /** How many bots the iron for armor goes to at a time: the size of a hunting pack. */
 const ARMED_FIRST = 4;
+const WOOD_TRIP = 16;
+/** By hand it is slow, and everybody waits for the first tools. */
+const FIRST_WOOD_TRIP = 8;
 const FAR_WOOD = 64; // logs worth a walk to another biome
 /** Errors that mean the trees around are gone, or never were there. */
 const NO_WOOD = [NO_TREES, 'No wood nearby', 'Could not get enough wood'];
@@ -225,7 +228,7 @@ export class Orchestrator {
         return;
       }
       if (rec && NO_WOOD.includes(error)) {
-        this.reportNoWood(this.baseOf(rec));
+        this.reportNoWood(this.baseOf(rec), rec);
       }
       if (task?.type === 'scout' && error !== NO_TREES) {
         // Water or a cliff in front, so it tries another way
@@ -874,9 +877,7 @@ export class Orchestrator {
     if (scouting) return scouting;
     // The place comes first, so nobody digs where the base will be
     const isSurveyed = base.isPlanned || this.busyAt(rec, base, (_, task) => task.type === 'survey').length > 0;
-    // Before there is a base there is no home to be away from
-    const canSurvey = !this.isAwayFrom(base, rec) || (!base.isChosen && base === this.colony.main());
-    if (!isSurveyed && canSurvey && rec.failCount < MAX_FAILS) {
+    if (!isSurveyed && !this.isAwayFrom(base, rec) && rec.failCount < MAX_FAILS) {
       return { id, type: 'survey', params: { near: home, isExact: !!base.isChosen, rejected: base.rejected } };
     }
     // While one looks for the place, the others bring the first wood
@@ -993,7 +994,10 @@ export class Orchestrator {
   }
 
   /** Whoever is still walking around here for a first log stops, and goes far like the others. */
-  private reportNoWood(base: Base): void {
+  private reportNoWood(base: Base, rec: BotRecord): void {
+    const forest = this.forests.get(base.label);
+    // It says nothing about the trees somebody else found far from there
+    if (forest && rec.position && flatDistance(forest, rec.position) > HOME_RANGE) return;
     this.forests.delete(base.label);
     if (this.woodless.has(base.label)) return;
     this.woodless.add(base.label);
@@ -1128,7 +1132,9 @@ export class Orchestrator {
       if (this.woodless.has(base.label)) return { id, type: 'scout', params: { heading: this.scoutHeadingOf(rec.botId) } };
       const forest = this.forests.get(base.label);
       const isFar = forest && flatDistance(forest, base.center) > HOME_RANGE;
-      return { id, type: 'collect_wood', params: { count: isFar ? FAR_WOOD : 16, forest: isFar ? forest : undefined } };
+      // Those who were looking on the other side come to where it was found
+      const isBotFar = forest && rec.position && flatDistance(forest, rec.position) > HOME_RANGE;
+      return { id, type: 'collect_wood', params: { count: isFar ? FAR_WOOD : base.built?.includes('furnace') ? WOOD_TRIP : FIRST_WOOD_TRIP, forest: isFar || isBotFar ? forest : undefined } };
     }
     if (key === 'ore') return this.mineTask(rec, id, base, ORE_TRIP);
     const stoneTrip = base.built?.includes('furnace') ? STONE_TRIP : FIRST_STONE_TRIP;
