@@ -126,6 +126,7 @@ export async function goTo(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs = 3
   while (remaining > 0) {
     await waitForPeace(mfBot);
     const startedAt = Date.now();
+    await riseToSurface(mfBot);
     const result = await walkLeg(mfBot, goal, remaining);
     remaining -= Date.now() - startedAt;
 
@@ -142,6 +143,31 @@ export async function goTo(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs = 3
   return false;
 }
 
+/** With water at the feet and under them. */
+export function isInDeepWater(mfBot: MineflayerBot): boolean {
+  const feet = mfBot.entity.position.floored();
+  return [0, -1].every(up => mfBot.blockAt(feet.offset(0, up, 0))?.name === 'water');
+}
+
+const RISE_MS = 8_000;
+const RISE_STEP_MS = 300;
+
+/** A path planned from under the water goes along the bottom, so it starts at the top. Under a ceiling it stays where it is. */
+async function riseToSurface(mfBot: MineflayerBot): Promise<void> {
+  const isUnder = () => mfBot.blockAt(mfBot.entity.position.offset(0, 1.62, 0))?.name === 'water';
+  if (!isUnder() || isTaken(runtimeOf(mfBot))) return;
+  mfBot.pathfinder.setGoal(null);
+  const deadline = Date.now() + RISE_MS;
+  mfBot.setControlState('jump', true);
+  await sleep(RISE_STEP_MS); // it may still be sinking
+  while (isUnder() && Date.now() < deadline && !runtimeOf(mfBot).cancelled) {
+    const { y } = mfBot.entity.position;
+    await sleep(RISE_STEP_MS);
+    if (mfBot.entity.position.y - y < 0.05) break;
+  }
+  mfBot.setControlState('jump', false);
+}
+
 function walkLeg(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs: number): Promise<LegResult> {
   const emitter = mfBot as unknown as NodeJS.EventEmitter;
   const runtime = runtimeOf(mfBot);
@@ -156,15 +182,18 @@ function walkLeg(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs: number): Pro
       resolve(result);
     };
     const onReached = () => finish('reached');
-    const onPathUpdate = (r: { status: string; path: unknown[] }) => {
-      // Out of time and with nowhere better than here to go: thinking again would give the same
-      if (r.status === 'noPath' || (r.status === 'timeout' && r.path.length === 0)) finish('noPath');
+    let isOutOfTime = false;
+    const onPathUpdate = (r: { status: string }) => {
+      isOutOfTime = r.status === 'timeout';
+      if (r.status === 'noPath') finish('noPath');
     };
     const onEnd = () => finish('cancelled');
     const timer = setTimeout(() => finish('timeout'), timeoutMs);
     const poll = setInterval(() => {
       if (runtime.cancelled) finish('cancelled');
       else if (isTaken(runtime)) finish('interrupted');
+      // At the end of the best it found in the time it had: the pathfinder would just stand there
+      else if (isOutOfTime && !mfBot.pathfinder.isMoving()) finish('noPath');
     }, 100);
 
     emitter.on('goal_reached', onReached);

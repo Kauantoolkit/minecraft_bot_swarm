@@ -1,12 +1,34 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { createMovements } from '../physics/PhysicsPatch';
-import { runtimeOf } from './navigation';
+import { isInDeepWater, runtimeOf } from './navigation';
 
 /** Out of 20. At this point there are still about 6 seconds of air left. */
 const LOW_AIR = 8;
 const SAFE_AIR = 16;
 const REPLAN_MS = 4_000;
+
+/**
+ * Keeps the bot at the surface of deep water while it thinks or waits. Left
+ * alone the body sinks, and the next path goes along the bed of the river,
+ * which can lead straight into a cave.
+ */
+export function keepAfloat(mfBot: MineflayerBot): void {
+  const runtime = runtimeOf(mfBot);
+  let isHolding = false;
+  mfBot.on('physicsTick', () => {
+    if (!mfBot.entity?.position) return;
+    const isBusy = runtime.surfacing || runtime.workingInMoat || runtime.leavingMoat
+      || mfBot.getControlState('sprint') || mfBot.pathfinder.isMoving();
+    if (!isBusy && isInDeepWater(mfBot)) {
+      isHolding = true;
+      mfBot.setControlState('jump', true);
+    } else if (isHolding) {
+      isHolding = false;
+      mfBot.setControlState('jump', false);
+    }
+  });
+}
 
 /**
  * Brings the bot up for air before it drowns, whatever it is doing. While it

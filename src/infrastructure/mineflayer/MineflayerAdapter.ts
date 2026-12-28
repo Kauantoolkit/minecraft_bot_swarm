@@ -27,7 +27,7 @@ import { BaseBehavior } from './behaviors/BaseBehavior';
 import type { BaseSite } from '../../domain/value-objects/BasePlan';
 import { CraftingBehavior } from './behaviors/CraftingBehavior';
 import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
-import { watchBreath } from './behaviors/BreathBehavior';
+import { keepAfloat, watchBreath } from './behaviors/BreathBehavior';
 import { TravelBehavior } from './behaviors/TravelBehavior';
 import { breakFree } from './behaviors/breakFree';
 import { ChaseBehavior } from './behaviors/ChaseBehavior';
@@ -118,7 +118,8 @@ export class MineflayerAdapter implements IBotAdapter {
       mfBot.on('spawn', () => {
         // Configurações de Pathfinder e Physics
         mfBot.physicsEnabled = true;
-        mfBot.pathfinder.tickTimeout = 100;
+        // Out of the 50 ms of a tick: with more than that the body moves in slow motion while it thinks
+        mfBot.pathfinder.tickTimeout = 30;
         // It limits the cost of a path, not its length, and crossing a river costs a lot
         (mfBot.pathfinder as any).searchRadius = 300;
         
@@ -131,6 +132,7 @@ export class MineflayerAdapter implements IBotAdapter {
         if (!resolved) {
           installPhysicsPatches(domainBot);
           watchBreath(mfBot);
+          keepAfloat(mfBot);
           watchGates(mfBot);
           watchCrossings(mfBot);
           watchMoat(mfBot);
