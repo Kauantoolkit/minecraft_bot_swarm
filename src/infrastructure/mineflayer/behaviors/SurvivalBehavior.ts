@@ -28,6 +28,7 @@ const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec
 const HUNT_RANGE = 80;
 
 const DIG_IN_RANGE = 12;
+const SEARCH_LEG = 50;
 const SPARE_STICKS = 4; // two more pickaxes along the way
 const PICKAXE_RETRY_MS = 30_000;
 const STICKS: Record<string, number> = { torch: 1, iron_pickaxe: 2, iron_sword: 1 };
@@ -134,7 +135,8 @@ export class SurvivalBehavior {
   /** Recipes do not mix wood types, so what counts is the amount of a single type. */
   private async ensurePlanks(domainBot: Bot, needed: number): Promise<void> {
     const mfBot = this.require(domainBot);
-    for (let attempt = 0; attempt < 6; attempt++) {
+    let heading = Math.random() * Math.PI * 2;
+    for (let attempt = 0; attempt < 8; attempt++) {
       throwIfCancelled(mfBot);
       const totals = new Map<string, { planks: number; logs: number }>();
       for (const item of mfBot.inventory.items()) {
@@ -158,9 +160,31 @@ export class SurvivalBehavior {
       const target = preferred ?? this.nearestLog(mfBot, isLog);
       await climbOut(mfBot, mfBot.entity.position);
       if (target) await this.mining.collect(domainBot, target, logs).catch(err => this.rethrowIfCancelled(err));
-      else await this.wander(domainBot, mfBot.entity.position, 40);
+      else heading = await this.walkOn(mfBot, heading);
     }
     throw new Error('Could not get enough wood');
+  }
+
+  /** Walks until there is a tree in sight and returns the kind of wood. */
+  async findWood(domainBot: Bot): Promise<string> {
+    const mfBot = this.require(domainBot);
+    await climbOut(mfBot, mfBot.entity.position);
+    let heading = Math.random() * Math.PI * 2;
+    for (let leg = 0; leg < 6; leg++) {
+      const wood = this.nearestLog(mfBot, isLog);
+      if (wood) return wood;
+      heading = await this.walkOn(mfBot, heading);
+    }
+    throw new Error('No wood nearby');
+  }
+
+  /** Always the same way, or it would look at the same places again. Turns when something is in front. */
+  private async walkOn(mfBot: MineflayerBot, heading: number): Promise<number> {
+    const from = mfBot.entity.position.clone();
+    const x = Math.floor(from.x + Math.cos(heading) * SEARCH_LEG);
+    const z = Math.floor(from.z + Math.sin(heading) * SEARCH_LEG);
+    await goTo(mfBot, new goals.GoalNearXZ(x, z, 4), 30_000);
+    return mfBot.entity.position.xzDistanceTo(from) > SEARCH_LEG / 2 ? heading : heading + Math.PI / 2;
   }
 
   private nearestLog(mfBot: MineflayerBot, accepts: (name: string) => boolean): string | null {

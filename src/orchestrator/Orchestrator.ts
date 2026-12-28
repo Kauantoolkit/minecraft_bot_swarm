@@ -73,6 +73,7 @@ export class Orchestrator {
 
   /** Where somebody of each base last hunted with success. */
   private readonly huntingGrounds = new Map<string, SerializedVec3>();
+  private readonly forests = new Map<string, SerializedVec3>();
   /** Who lived in each base when its roles were handed out. */
   private readonly staffing = new Map<string, string>();
   /** Bots making the chest their group will take to the next base. */
@@ -123,6 +124,9 @@ export class Orchestrator {
       this.reviewArrival(botId);
       const task = this.activeTasks.get(botId);
       if (rec && task) this.reviewBuilding(this.baseOf(rec), task);
+      if (rec?.position && task?.type === 'collect_wood') {
+        this.forests.set(this.baseOf(rec).label, this.toBlockPos(rec.position));
+      }
       const chest = this.deliveredTo(task);
       if (chest) {
         const receiver = this.colony.nearestTo(chest);
@@ -155,6 +159,7 @@ export class Orchestrator {
       this.reviewChest(error);
       this.reviewFounding(botId);
       if (error === 'No animals nearby') this.reviewHunt(botId, false);
+      if (rec && error === 'No wood nearby') this.forests.delete(this.baseOf(rec).label);
     });
 
     adapter.on('player_spotted', (botId: string, target: string, position: SerializedVec3) => {
@@ -435,9 +440,10 @@ export class Orchestrator {
     return Math.max(0, DELIVERIES_PER_BOT - (main.deliveries ?? 0));
   }
 
-  /** A base takes in or sends out people only after it is lit and has food for them. */
+  /** A base takes in or sends out people only after it is lit, with food and wood for their tools. */
   private hasPlenty(base: Base): boolean {
     return !!base.built?.includes('light')
+      && this.stock.count(this.chestsOf(base), isLog) >= 3
       && this.stock.count(this.chestsOf(base), isEdible) >= this.membersOf(base).length;
   }
 
@@ -694,7 +700,7 @@ export class Orchestrator {
       return { id, type: 'wander', params: { home: around, radius: 48 } };
     }
     if (!hasStoneGear(rec.inventory)) {
-      return { id, type: 'gear', params: { supplies: [...this.spare(rec, base, isLog, 3), ...this.spare(rec, base, n => n === 'cobblestone', 8)] } };
+      return { id, type: 'gear', params: { supplies: [...this.spare(base, isLog, 3), ...this.spare(base, n => n === 'cobblestone', 8)] } };
     }
     const recovery = this.recoverTask(rec, id);
     if (recovery) return recovery;
@@ -715,15 +721,15 @@ export class Orchestrator {
       const larder = stored?.chestPos ?? (rec.failCount > 1 ? this.larderElsewhere(rec, base) : undefined);
       return this.huntTask(id, base, larder);
     }
-    if (this.packers.has(rec.botId)) return { id, type: 'pack_chest', params: { supplies: this.spare(rec, base, isLog, 3) } };
+    if (this.packers.has(rec.botId)) return { id, type: 'pack_chest', params: { supplies: this.spare(base, isLog, 3) } };
     if (chestPos && this.hasMuchToDeposit(rec)) return { id, type: 'deposit', params: { chestPos } };
 
     return this.colonyWork(rec, id, base);
   }
 
-  /** What the base has for a bot's own things. After a failure the bot gathers it by itself. */
-  private spare(rec: BotRecord, base: Base, matches: (name: string) => boolean, count: number): Supply[] {
-    return rec.failCount > 0 ? [] : this.stock.find(this.reachableChestsOf(base), matches, count);
+  /** What the base has for a bot's own things. What is missing it gathers by itself. */
+  private spare(base: Base, matches: (name: string) => boolean, count: number): Supply[] {
+    return this.stock.find(this.reachableChestsOf(base), matches, count);
   }
 
   /** Whoever finds animals hunts for the others too; the extra goes to the chest. */
@@ -804,7 +810,7 @@ export class Orchestrator {
 
   private gatheringTask(key: GoalKey, rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
     if (key === 'food') return this.huntTask(id, base);
-    if (key === 'wood') return { id, type: 'collect_wood', params: { count: 16 } };
+    if (key === 'wood') return { id, type: 'collect_wood', params: { count: 16, forest: this.forests.get(base.label) } };
     return key === 'stone' || key === 'ore' ? this.mineTask(rec, id, base) : null;
   }
 

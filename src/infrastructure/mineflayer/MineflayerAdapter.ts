@@ -276,6 +276,10 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.survivalBehavior.make(domainBot, itemName, count);
   }
 
+  findWood(domainBot: Bot): Promise<string> {
+    return this.survivalBehavior.findWood(domainBot);
+  }
+
   recover(domainBot: Bot, at: Vec3): Promise<void> {
     return this.survivalBehavior.recover(domainBot, at);
   }

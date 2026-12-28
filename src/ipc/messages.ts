@@ -92,7 +92,7 @@ export type TaskDescriptor =
   | { id: string; type: 'place';        params: { itemName: string; spots: SerializedVec3[]; center: SerializedVec3; supplies: Supply[]; /** For chests: what to register them under. */ storageLabel?: string } }
   | { id: string; type: 'smelt';        params: { furnace: SerializedVec3; input: Supply[]; fuel: Supply[]; chestPos: SerializedVec3 } }
   | { id: string; type: 'recover';      params: { at: SerializedVec3 } }
-  | { id: string; type: 'collect_wood'; params: { count: number; chestPos?: SerializedVec3 } }
+  | { id: string; type: 'collect_wood'; params: { count: number; chestPos?: SerializedVec3; /** Where the colony last found trees. */ forest?: SerializedVec3 } }
   | { id: string; type: 'deposit';      params: { chestPos: SerializedVec3 } }
   | { id: string; type: 'haul';         params: { pickup: SerializedVec3; dropoff: SerializedVec3; cargo: Cargo; /** Fail instead of walking with nothing. */ required: boolean } }
   | { id: string; type: 'guard';      params: { x: number; y: number; z: number; radius: number } }

@@ -1,7 +1,6 @@
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { Bot } from '../domain/entities/Bot';
 import type { BaseSite } from '../domain/value-objects/BasePlan';
-import { isLog } from '../domain/value-objects/CarryPolicy';
 import { NOTHING_TO_CARRY, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
@@ -204,9 +203,9 @@ export class TaskRunner {
         break;
 
       case 'collect_wood': {
-        const { count, chestPos } = d.params;
-        const log = this.nearestLog();
-        if (!log) throw new Error('No wood nearby');
+        const { count, chestPos, forest } = d.params;
+        if (forest) await this.approach(toVec3(forest));
+        const log = await this.adapter.findWood(this.bot);
         await this.adapter.collect(this.bot, log, count, chestPos && toVec3(chestPos));
         break;
       }
@@ -263,13 +262,6 @@ export class TaskRunner {
     if (isFarBelow || entity.position.xzDistanceTo(chest) > SINGLE_PATH_RANGE) {
       await this.adapter.travelTo(this.bot, chest, SINGLE_PATH_RANGE / 2);
     }
-  }
-
-  private nearestLog(): string | null {
-    const mfBot = this.bot.handle as {
-      findBlock(options: { matching: (b: { name: string }) => boolean; maxDistance: number }): { name: string } | null;
-    };
-    return mfBot.findBlock({ matching: b => isLog(b.name), maxDistance: 64 })?.name ?? null;
   }
 }
 

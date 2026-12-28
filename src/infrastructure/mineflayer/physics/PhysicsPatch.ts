@@ -50,6 +50,7 @@ const FATAL_BLOCK_NAMES = [
 
 // Additional blocks treated as impassable in "dry" mode (mining navigation).
 const WATER_BLOCK_NAMES = ['water', 'flowing_water'];
+const WATER_PLANTS = ['kelp', 'kelp_plant', 'seagrass', 'tall_seagrass'];
 
 // Blocks the bot can place as scaffolding to climb up (checked against inventory).
 const SCAFFOLDING_BLOCK_NAMES = [
@@ -86,6 +87,16 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
     const block = mcData.blocksByName[name];
     if (block) movements.blocksToAvoid.add(block.id);
   }
+
+  // Always full of water, but the pathfinder takes them for dry land and plans a walk on the bottom
+  for (const name of WATER_PLANTS) {
+    const block = mcData.blocksByName[name];
+    if (block) movements.liquids.add(block.id);
+  }
+  // The body floats, so a path under the surface can never be followed
+  const underwater = (block: { position: Vec3; liquid?: boolean }) =>
+    (block.liquid && ['water', ...WATER_PLANTS].includes(mfBot.blockAt(block.position.offset(0, 1, 0), false)?.name ?? '') ? 30 : 0);
+  (movements as unknown as { exclusionAreasStep: Array<typeof underwater> }).exclusionAreasStep.push(underwater);
 
   // What the colony built is walked on, never dug or filled in by somebody passing by
   const areas = movements as unknown as Record<
