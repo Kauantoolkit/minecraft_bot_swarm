@@ -5,6 +5,7 @@ import { Bot } from '../../../domain/entities/Bot';
 import { BaseSite, GROUNDS_RADIUS, isStairCell, YARD_HEIGHT, YARD_RADIUS } from '../../../domain/value-objects/BasePlan';
 import { MetaStore } from '../BotMeta';
 import { Ground, groundAt, isOutdoors } from '../surface';
+import { collectDrops } from './drops';
 import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { clearPlant, fillCell, isSolid } from './placement';
 
@@ -75,6 +76,8 @@ export class BaseBehavior {
 
     let previous = Infinity;
     for (;;) {
+      const holes = columns.filter(column => this.needsFloor(mfBot, site, column)).length;
+      await this.gatherEarth(mfBot, site, holes);
       for (const column of columns) await this.levelColumn(mfBot, site, column);
       const undone = columns.filter(column => !this.isLevel(mfBot, site, column)).length;
       if (undone === 0) break;
@@ -82,6 +85,22 @@ export class BaseBehavior {
       previous = undone;
     }
     console.log(`[Base] ${domainBot.username}: the yard is level`);
+  }
+
+  /** Earth for the holes of the yard, from where the moat is going to be dug anyway. */
+  private async gatherEarth(mfBot: MineflayerBot, site: BaseSite, needed: number): Promise<void> {
+    const carried = () => mfBot.inventory.items().filter(i => i.name === 'dirt').reduce((sum, i) => sum + i.count, 0);
+    for (let along = -YARD_RADIUS; along <= YARD_RADIUS && carried() < needed; along++) {
+      for (const cell of [site.center.offset(along, -1, GROUNDS_RADIUS), site.center.offset(along, -1, -GROUNDS_RADIUS)]) {
+        throwIfCancelled(mfBot);
+        const block = mfBot.blockAt(cell);
+        if (carried() >= needed || !block || !/^(dirt|grass_block)$/.test(block.name)) continue;
+        if (!await goTo(mfBot, new goals.GoalNear(cell.x, cell.y + 1, cell.z, 2), 10_000)) continue;
+        await waitForPeace(mfBot);
+        await mfBot.dig(block, true).catch(() => {});
+        await collectDrops(mfBot, cell, 3, 2_000);
+      }
+    }
   }
 
   private obstaclesIn(mfBot: MineflayerBot, column: Vec3): Vec3[] {

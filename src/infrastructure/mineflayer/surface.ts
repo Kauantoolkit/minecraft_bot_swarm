@@ -8,6 +8,8 @@ const TREE = /_(leaves|log|wood)$|mushroom|^bamboo/;
 const LIQUIDS = new Set(['water', 'lava', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'bubble_column']);
 /** Below the sea there is only the bottom of ravines and caves open to the sky. */
 const LOWEST_LAND = 60;
+/** How deep a path may cut into the ground. */
+const STEP_CUT = 3;
 const SECTION = 16;
 
 export interface Ground {
@@ -79,6 +81,8 @@ export function caveCheck(mfBot: MineflayerBot): (cell: Vec3) => boolean {
     const key = `${cell.x},${cell.z}`;
     let ground = grounds.get(key);
     if (ground === undefined) grounds.set(key, ground = groundAt(mfBot, cell.x, cell.z));
-    return !!ground && !isOutdoors(mfBot, cell, ground) && !isAtHome(cell);
+    // A step cut into a steep slope is still outside
+    const isInside = cell.y < LOWEST_LAND || !isOutdoors(mfBot, cell.offset(0, STEP_CUT, 0), ground ?? null);
+    return !!ground && isInside && !isAtHome(cell);
   };
 }

@@ -156,7 +156,10 @@ function walkLeg(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs: number): Pro
       resolve(result);
     };
     const onReached = () => finish('reached');
-    const onPathUpdate = (r: { status: string }) => { if (r.status === 'noPath') finish('noPath'); };
+    const onPathUpdate = (r: { status: string; path: unknown[] }) => {
+      // Out of time and with nowhere better than here to go: thinking again would give the same
+      if (r.status === 'noPath' || (r.status === 'timeout' && r.path.length === 0)) finish('noPath');
+    };
     const onEnd = () => finish('cancelled');
     const timer = setTimeout(() => finish('timeout'), timeoutMs);
     const poll = setInterval(() => {
