@@ -24,6 +24,8 @@ export interface BaseStatus {
   stored(matches: (name: string) => boolean): number;
 }
 
+/** Seconds of work at the yard with what is in the chest, and everybody gains from it. */
+export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['level', 'table', 'chest', 'furnace', 'light', 'torches', 'charcoal']);
 /** Digging stone, which by hand takes for ever and drops nothing. */
 export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore']);
 

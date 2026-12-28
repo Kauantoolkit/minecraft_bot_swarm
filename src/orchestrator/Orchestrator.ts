@@ -2,7 +2,7 @@ import { IBotRepository } from '../domain/repositories/IBotRepository';
 import { WorkerCommandAdapter } from '../worker/WorkerCommandAdapter';
 import { StorageCache } from '../infrastructure/storage/StorageCache';
 import { GlobalState, BotRecord, createGlobalState, applySnapshot } from './GlobalState';
-import { GoalKey, goalsOf, NEED_PICKAXE } from './goals';
+import { GoalKey, goalsOf, NEED_PICKAXE, QUICK_JOBS } from './goals';
 import { taskForGoal } from './goalTasks';
 import { CHEST_SLOTS, Stock } from './Stock';
 import { GALLERIES, isAtBottom, isInsideWall, MINE_LANES } from '../domain/value-objects/BasePlan';
@@ -1095,9 +1095,11 @@ export class Orchestrator {
       stored: matches => this.stock.count(chests, matches),
     }).filter(({ key }) => !base.trade || key === 'level' || key === 'chest');
 
-    // Whoever knows the way down the mine goes on with it for as long as the base needs stone
+    // Whoever knows the way down the mine goes on with it for as long as the base needs stone,
+    // but not before using what is already in the chest
     const isResumed = (key: GoalKey) => key === 'stone' && this.lastGoalOf.get(rec.botId) === key;
-    goals.sort((a, b) => Number(isResumed(b.key)) - Number(isResumed(a.key)));
+    const turnOf = (key: GoalKey) => (QUICK_JOBS.has(key) ? 0 : isResumed(key) ? 1 : 2);
+    goals.sort((a, b) => turnOf(a.key) - turnOf(b.key));
 
     const canDigStone = countWhere(rec.inventory, name => name.endsWith('_pickaxe')) > 0;
     for (const { key, workers } of goals) {
