@@ -1,11 +1,11 @@
 import { IBotRepository } from '../domain/repositories/IBotRepository';
 import { WorkerCommandAdapter } from '../worker/WorkerCommandAdapter';
 import { StorageCache } from '../infrastructure/storage/StorageCache';
-import { Vec3 } from 'vec3';
 import {
   GlobalState, BotRecord, ColonyPhase,
   createGlobalState, applySnapshot,
 } from './GlobalState';
+import { Base, Colony, flatDistance, HOME_RANGE, MIN_BASE_SIZE, PARTY_SIZE } from './Colony';
 import { assignRoles, mineTargetForPhase } from './RoleSystem';
 import { countFood, countWhere, FOOD_RESERVE, hasStoneGear, surplusOf } from '../domain/value-objects/CarryPolicy';
 import { isNight } from '../domain/value-objects/DayCycle';
@@ -16,6 +16,9 @@ const MAX_FAILS  = 3;      // look for resources elsewhere after N consecutive f
 const MIN_FOOD   = 3;
 const DEPOSIT_THRESHOLD = 12;
 const FOOD_TO_SHARE = 5;
+const LAST_DEPARTURE = 6_000; // noon: leaving later would mean arriving at night
+const ARRIVAL_RADIUS = 16;
+const TRAVEL_HEALTH = 14;
 
 /**
  * Central brain — runs in the main thread on a fixed tick interval.
@@ -38,8 +41,14 @@ export class Orchestrator {
   /** Bots whose autonomous assignment is suspended (manual override active). */
   private readonly paused = new Map<string, ReturnType<typeof setTimeout>>();
 
-  /** Where somebody last hunted with success. */
-  private huntingGrounds: SerializedVec3 | null = null;
+  private readonly colony = new Colony();
+
+  /** Where somebody of each base last hunted with success. */
+  private readonly huntingGrounds = new Map<string, SerializedVec3>();
+  /** Who lived in each base when its roles were handed out. */
+  private readonly staffing = new Map<string, string>();
+  /** Bots making the chest their group will take to the next base. */
+  private readonly packers = new Set<string>();
 
   /** Last task given to each bot. */
   private readonly activeTasks = new Map<string, TaskDescriptor>();
@@ -62,6 +71,7 @@ export class Orchestrator {
         this.state.bots.set(botId, {
           ...snap,
           role:       'unassigned',
+          base:       null,
           failCount:  0,
           lastTaskAt: 0,
         });
@@ -72,6 +82,7 @@ export class Orchestrator {
       const rec = this.state.bots.get(botId);
       if (rec) { rec.taskStatus = 'idle'; rec.failCount = 0; }
       this.reviewHunt(botId, true);
+      this.reviewArrival(botId);
       const task = this.activeTasks.get(botId);
       if (task?.type === 'deposit') this.chestMisses.delete(this.positionKey(task.params.chestPos));
     });
@@ -81,6 +92,7 @@ export class Orchestrator {
       const rec = this.state.bots.get(botId);
       if (rec) { rec.taskStatus = 'idle'; rec.failCount++; }
       this.reviewChest(botId, error);
+      this.reviewFounding(botId);
       if (error === 'No animals nearby') this.reviewHunt(botId, false);
     });
 
@@ -155,6 +167,16 @@ export class Orchestrator {
 
   getState(): Readonly<GlobalState> { return this.state; }
 
+  bases(): Array<{ label: string; center: SerializedVec3; reached: boolean; chests: SerializedVec3[]; members: string[] }> {
+    return this.colony.list().map(base => ({
+      label: base.label,
+      center: base.center,
+      reached: base.reached,
+      chests: this.chestsOf(base),
+      members: this.membersOf(base).map(rec => rec.username),
+    }));
+  }
+
   // ── Tick loop ─────────────────────────────────────────────────────────────
 
   private tick(): void {
@@ -162,22 +184,14 @@ export class Orchestrator {
 
     const onlineBots = this.repository.findAll().filter(b => b.isOnline());
     if (onlineBots.length === 0) return;
-    this.ensureBasePos();
-
-    // Re-assign roles whenever needed
-    const roles = assignRoles(onlineBots.length);
-    onlineBots.forEach((bot, i) => {
-      const rec = this.state.bots.get(bot.id);
-      if (rec && rec.role === 'unassigned') {
-        rec.role = roles[i] ?? 'miner';
-        console.log(`[Orchestrator] ${bot.username} → role: ${rec.role}`);
-      }
-    });
+    if (!this.housePopulation()) return;
+    for (const base of this.colony.list()) this.assignBaseRoles(base);
+    this.reviewExpansion();
 
     // Assign tasks to idle bots
     for (const bot of onlineBots) {
       const rec = this.state.bots.get(bot.id);
-      if (!rec) continue;
+      if (!rec?.base) continue;
       if (this.paused.has(bot.id)) continue;
       if (rec.taskStatus === 'running') {
         // Whatever a bot is doing at dusk, shelter comes first
@@ -200,18 +214,131 @@ export class Orchestrator {
     return `orch_${++this.taskCounter}_${Date.now()}`;
   }
 
-  /**
-   * Resolve the best chest position for a bot.
-   * It is the nearest registered chest that still has room.
-   */
+  // ── Bases ─────────────────────────────────────────────────────────────────
+
+  /** Gives every bot a base to live in. Returns false while nobody has a position yet. */
+  private housePopulation(): boolean {
+    const records = Array.from(this.state.bots.values());
+    const position = records.find(r => r.position)?.position;
+    if (!position) return false;
+    if (this.colony.list().length === 0 || records.every(r => !r.base)) {
+      this.colony.settleFirst(this.toBlockPos(position));
+    }
+    for (const rec of records) {
+      if (!rec.base && rec.position) rec.base = this.colony.homeOf(rec.botId, rec.position).label;
+    }
+    return true;
+  }
+
+  private baseOf(rec: BotRecord): Base {
+    return this.colony.homeOf(rec.botId, rec.position);
+  }
+
+  private membersOf(base: Base): BotRecord[] {
+    return Array.from(this.state.bots.values()).filter(rec => rec.base === base.label);
+  }
+
+  /** Every base needs its own mix of roles, so they change when somebody moves in or out. */
+  private assignBaseRoles(base: Base): void {
+    const members = this.membersOf(base);
+    const staff = members.map(rec => rec.botId).join(',');
+    if (this.staffing.get(base.label) === staff) return;
+    this.staffing.set(base.label, staff);
+    const roles = assignRoles(members.length);
+    members.forEach((rec, i) => {
+      rec.role = roles[i] ?? 'miner';
+      console.log(`[Orchestrator] ${rec.username} → role: ${rec.role} (${base.label})`);
+    });
+  }
+
+  /** Chests around a base. Each chest belongs to the base closest to it. */
+  private chestsOf(base: Base): SerializedVec3[] {
+    return this.storage.list()
+      .map(({ pos }) => ({ x: pos.x, y: pos.y, z: pos.z }))
+      .filter(pos => flatDistance(pos, base.center) <= HOME_RANGE && this.colony.nearestTo(pos) === base);
+  }
+
+  private isSettled(base: Base): boolean {
+    return base.reached && this.chestsOf(base).length > 0;
+  }
+
+  private isAwayFrom(base: Base, rec: BotRecord): boolean {
+    return !base.reached || (!!rec.position && flatDistance(rec.position, base.center) > HOME_RANGE);
+  }
+
+  /** A base with people to spare sends a group, in the morning, to found another one. */
+  private reviewExpansion(): void {
+    this.packers.clear();
+    if (this.colony.list().some(base => !this.isSettled(base))) return; // one at a time
+
+    for (const base of [...this.colony.list()]) {
+      const members = this.membersOf(base).filter(rec => rec.connected);
+      if (members.length < MIN_BASE_SIZE + PARTY_SIZE) continue;
+
+      const ready = members.filter(rec => this.isReadyToLeave(rec, base));
+      if (ready.length < PARTY_SIZE) continue;
+
+      const founder = ready.find(rec => countWhere(rec.inventory, name => name === 'chest') > 0);
+      if (!founder) {
+        this.packers.add(ready[0].botId);
+        continue;
+      }
+      const others = ready
+        .filter(rec => rec !== founder)
+        .sort((a, b) => countFood(b.inventory) - countFood(a.inventory))
+        .slice(0, PARTY_SIZE - 1);
+      this.sendParty(base, [founder, ...others]);
+      return;
+    }
+  }
+
+  private isReadyToLeave(rec: BotRecord, base: Base): boolean {
+    return rec.timeOfDay < LAST_DEPARTURE
+      && !this.paused.has(rec.botId)
+      && !this.isAwayFrom(base, rec)
+      && rec.health >= TRAVEL_HEALTH
+      && hasStoneGear(rec.inventory)
+      && countFood(rec.inventory) >= MIN_FOOD;
+  }
+
+  private sendParty(from: Base, party: BotRecord[]): void {
+    const base = this.colony.found(from, party.map(rec => rec.botId));
+    const { x, z } = base.center;
+    console.log(`[Orchestrator] ${party.map(rec => rec.username).join(', ')} leave ${from.label} to found ${base.label} near (${x}, ${z})`);
+    for (const rec of party) {
+      rec.base = base.label;
+      rec.failCount = 0;
+      if (rec.taskStatus === 'running') this.adapter.cancelTask(rec.botId); // they leave together
+    }
+  }
+
+  /** The first one to arrive decides the exact spot of the base. */
+  private reviewArrival(botId: string): void {
+    const rec = this.state.bots.get(botId);
+    if (this.activeTasks.get(botId)?.type !== 'travel' || !rec?.position) return;
+    const base = this.baseOf(rec);
+    if (base.reached) return;
+    this.colony.arrive(base, this.toBlockPos(rec.position));
+    console.log(`[Orchestrator] ${rec.username} reached ${base.label} at (${base.center.x}, ${base.center.y}, ${base.center.z})`);
+  }
+
+  private reviewFounding(botId: string): void {
+    const rec = this.state.bots.get(botId);
+    const task = this.activeTasks.get(botId)?.type;
+    if (!rec || (task !== 'travel' && task !== 'build_storage')) return;
+    const base = this.baseOf(rec);
+    if (base === this.colony.list()[0] || this.isSettled(base)) return;
+    if (this.colony.reportFailure(base)) {
+      console.log(`[Orchestrator] ${base.label} moves on to (${base.center.x}, ${base.center.z})`);
+    }
+  }
+
+  /** The nearest chest of the bot's own base that still has room. */
   private resolveChest(rec: BotRecord): SerializedVec3 | null {
-    const from = rec.position ? new Vec3(rec.position.x, rec.position.y, rec.position.z) : new Vec3(0, 64, 0);
-    const available = this.storage.list()
-      .map(entry => entry.pos)
+    const from = rec.position ?? { x: 0, y: 64, z: 0 };
+    return this.chestsOf(this.baseOf(rec))
       .filter(pos => !this.unusableChests.has(this.positionKey(pos)))
-      .sort((a, b) => a.distanceTo(from) - b.distanceTo(from));
-    const nearest = available[0];
-    return nearest ? { x: nearest.x, y: nearest.y, z: nearest.z } : null;
+      .sort((a, b) => flatDistance(a, from) - flatDistance(b, from))[0] ?? null;
   }
 
   /** Learns from failed deliveries which chests are full and which no longer exist. */
@@ -227,14 +354,6 @@ export class Orchestrator {
       this.chestMisses.set(key, misses);
       if (misses >= MAX_FAILS) this.unusableChests.add(key);
     }
-  }
-
-  private ensureBasePos(): void {
-    if (this.state.basePos) return;
-    const firstWithPos = Array.from(this.state.bots.values()).find(r => !!r.position)?.position;
-    if (!firstWithPos) return;
-    this.state.basePos = this.toBlockPos(firstWithPos);
-    console.log(`[Orchestrator] basePos set to (${this.state.basePos.x}, ${this.state.basePos.y}, ${this.state.basePos.z})`);
   }
 
   private toBlockPos(pos: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
@@ -255,14 +374,14 @@ export class Orchestrator {
   }
 
   private isDesignatedStorageBuilder(rec: BotRecord): boolean {
-    const connected = Array.from(this.state.bots.values()).filter(r => r.connected);
-    if (connected.length === 0) return true;
+    const base = this.baseOf(rec);
+    const connected = this.membersOf(base).filter(r => r.connected);
+    // Whoever brought a chest places it, even if the others got there first
+    const carrier = connected.find(r => countWhere(r.inventory, name => name === 'chest') > 0);
+    if (carrier) return carrier === rec;
 
-    const builders = connected.filter(r => r.role === 'builder');
-    const candidates = (builders.length > 0 ? builders : connected.filter(r => r.role === 'miner'))
-      .sort((a, b) => a.botId.localeCompare(b.botId));
-
-    return candidates[0]?.botId === rec.botId;
+    const present = connected.filter(r => !this.isAwayFrom(base, r));
+    return (present.find(r => r.role === 'builder') ?? present[0]) === rec;
   }
 
   /**
@@ -271,58 +390,71 @@ export class Orchestrator {
    */
   private selectTask(rec: BotRecord): TaskDescriptor {
     const id = this.nextId();
-    const home = this.state.basePos ?? this.toBlockPos(rec.position ?? { x: 0, y: 64, z: 0 });
+    let base = this.baseOf(rec);
+    const home = base.center;
 
     if (isNight(rec.timeOfDay)) return { id, type: 'shelter', params: {} };
     if (rec.failCount >= MAX_FAILS) {
       // Whatever it is trying does not work here: go somewhere else and try again
       rec.failCount = 0;
-      return { id, type: 'wander', params: { home, radius: 48 } };
+      const away = this.isAwayFrom(base, rec);
+      if (away && base.reached) {
+        // It cannot get back, so it moves in with whoever is closer
+        base = this.colony.joinNearest(rec.botId, rec.position);
+        rec.base = base.label;
+      }
+      const around = away && rec.position ? this.toBlockPos(rec.position) : home;
+      return { id, type: 'wander', params: { home: around, radius: 48 } };
     }
     if (!hasStoneGear(rec.inventory)) return { id, type: 'gear', params: {} };
+    if (this.isAwayFrom(base, rec)) {
+      return { id, type: 'travel', params: { destination: home, radius: ARRIVAL_RADIUS } };
+    }
 
     const chestPos = this.resolveChest(rec);
     if (!chestPos && this.isDesignatedStorageBuilder(rec)) {
       return {
         id,
         type: 'build_storage',
-        params: { storageLabel: 'base', centerX: home.x, centerY: home.y, centerZ: home.z, chestCount: 1 },
+        params: { storageLabel: base.label, centerX: home.x, centerY: home.y, centerZ: home.z, chestCount: 1 },
       };
     }
     if (countFood(rec.inventory) < MIN_FOOD) {
       // Bots that find no animals live off what the others brought home
       const larder = rec.failCount > 0 && chestPos ? chestPos : undefined;
-      return this.huntTask(id, home, larder);
+      return this.huntTask(id, base, larder);
     }
+    if (this.packers.has(rec.botId)) return { id, type: 'pack_chest', params: {} };
     if (chestPos && this.hasMuchToDeposit(rec)) return { id, type: 'deposit', params: { chestPos } };
 
-    return this.colonyWork(rec, id, home);
+    return this.colonyWork(rec, id, base);
   }
 
   /** Whoever finds animals hunts for the others too; the extra goes to the chest. */
-  private huntTask(id: string, home: SerializedVec3, larder?: SerializedVec3): TaskDescriptor {
+  private huntTask(id: string, base: Base, larder?: SerializedVec3): TaskDescriptor {
+    const grounds = this.huntingGrounds.get(base.label) ?? base.center;
     return {
       id,
       type: 'hunt',
-      params: { count: FOOD_RESERVE + FOOD_TO_SHARE, grounds: this.huntingGrounds ?? home, chestPos: larder },
+      params: { count: FOOD_RESERVE + FOOD_TO_SHARE, grounds, chestPos: larder },
     };
   }
 
   /** Keeps track of where the animals are, so everybody goes there. */
   private reviewHunt(botId: string, succeeded: boolean): void {
-    const position = this.state.bots.get(botId)?.position;
-    if (this.activeTasks.get(botId)?.type !== 'hunt' || !position) return;
-    if (succeeded) this.huntingGrounds = this.toBlockPos(position);
-    else this.huntingGrounds = null;
+    const rec = this.state.bots.get(botId);
+    if (this.activeTasks.get(botId)?.type !== 'hunt' || !rec?.position || !rec.base) return;
+    if (succeeded) this.huntingGrounds.set(rec.base, this.toBlockPos(rec.position));
+    else this.huntingGrounds.delete(rec.base);
   }
 
-  private colonyWork(rec: BotRecord, id: string, home: SerializedVec3): TaskDescriptor {
+  private colonyWork(rec: BotRecord, id: string, base: Base): TaskDescriptor {
     switch (rec.role) {
       case 'farmer':
-        return this.huntTask(id, home);
+        return this.huntTask(id, base);
       case 'soldier':
         // Self-defense is always on, so walking around the base keeps it clear of mobs
-        return { id, type: 'wander', params: { home, radius: 16 } };
+        return { id, type: 'wander', params: { home: base.center, radius: 16 } };
       case 'hauler':
         return { id, type: 'mine', params: { blockName: 'stone', count: 16 } };
       case 'builder':

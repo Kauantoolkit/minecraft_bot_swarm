@@ -19,6 +19,7 @@ export const FOOD_RESERVE = 5;
 const RESERVES: Record<string, number> = {
   crafting_table: 1,
   furnace: 1,
+  chest: 1,
   dirt: 16,
   cobblestone: 16,
   stick: 4,

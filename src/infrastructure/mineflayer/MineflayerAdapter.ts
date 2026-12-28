@@ -23,6 +23,7 @@ import { BuildBehavior } from './behaviors/BuildBehavior';
 import { StorageBehavior } from './behaviors/StorageBehavior';
 import { CraftingBehavior } from './behaviors/CraftingBehavior';
 import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
+import { TravelBehavior } from './behaviors/TravelBehavior';
 import { runtimeOf } from './behaviors/navigation';
 import { Vec3 } from 'vec3';
 import type { IBotAdapter } from './IBotAdapter';
@@ -44,6 +45,7 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly survivalBehavior  = new SurvivalBehavior(
     this.miningBehavior, this.craftingBehavior, this.inventoryBehavior,
   );
+  private readonly travelBehavior    = new TravelBehavior();
 
   private getMeta(bot: Bot): BotMeta {
     return this.metaStore.get(bot);
@@ -311,6 +313,14 @@ export class MineflayerAdapter implements IBotAdapter {
 
   wander(domainBot: Bot, home: Vec3, radius: number): Promise<void> {
     return this.survivalBehavior.wander(domainBot, home, radius);
+  }
+
+  packChest(domainBot: Bot): Promise<void> {
+    return this.survivalBehavior.packChest(domainBot);
+  }
+
+  travelTo(domainBot: Bot, destination: Vec3, radius: number): Promise<void> {
+    return this.travelBehavior.travelTo(domainBot, destination, radius);
   }
 
   /** Makes the routine that is running give up at its next step. */

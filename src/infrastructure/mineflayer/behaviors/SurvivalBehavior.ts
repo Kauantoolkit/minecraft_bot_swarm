@@ -71,14 +71,19 @@ export class SurvivalBehavior {
     console.log(`[Survival] ${domainBot.username}: geared up`);
   }
 
+  /** Makes sure the bot carries a chest. */
+  async packChest(domainBot: Bot): Promise<void> {
+    const mfBot = this.require(domainBot);
+    if (this.count(mfBot, 'chest') > 0) return;
+    const table = this.count(mfBot, 'crafting_table') > 0 ? 0 : 4;
+    await this.ensurePlanks(domainBot, 8 + table);
+    await this.crafting.craft(domainBot, 'chest', 1);
+  }
+
   /** Makes a chest and places it as close as possible to the given spot. */
   async placeChestAt(domainBot: Bot, x: number, y: number, z: number): Promise<Vec3> {
     const mfBot = this.require(domainBot);
-    if (this.count(mfBot, 'chest') === 0) {
-      const table = this.count(mfBot, 'crafting_table') > 0 ? 0 : 4;
-      await this.ensurePlanks(domainBot, 8 + table);
-      await this.crafting.craft(domainBot, 'chest', 1);
-    }
+    await this.packChest(domainBot);
     await goTo(mfBot, new goals.GoalNear(x, y, z, 3), 60_000);
     await waitForPeace(mfBot);
     return (await placeNearby(mfBot, 'chest')).position;

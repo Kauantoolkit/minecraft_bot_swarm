@@ -112,6 +112,7 @@ export class WebServer {
       id,
       username: rec.username,
       role: rec.role,
+      base: rec.base,
       taskStatus: rec.taskStatus,
       currentTaskId: rec.currentTaskId,
       failCount: rec.failCount,
@@ -128,6 +129,7 @@ export class WebServer {
       autonomous: (this.orchestrator as unknown as { autonomousMode: boolean }).autonomousMode,
       phase: state.phase,
       storagePos: state.storagePos,
+      bases: this.orchestrator.bases(),
       bots,
       pausedIds,
     }));

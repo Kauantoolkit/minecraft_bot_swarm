@@ -117,6 +117,14 @@ export class TaskRunner {
         await this.adapter.wander(this.bot, toVec3(d.params.home), d.params.radius);
         break;
 
+      case 'travel':
+        await this.adapter.travelTo(this.bot, toVec3(d.params.destination), d.params.radius);
+        break;
+
+      case 'pack_chest':
+        await this.adapter.packChest(this.bot);
+        break;
+
       case 'mine': {
         const { blockName, count, chestPos } = d.params;
         await this.adapter.collect(this.bot, blockName, count, this.depositTo(chestPos));

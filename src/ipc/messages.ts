@@ -51,6 +51,8 @@ export type TaskDescriptor =
   | { id: string; type: 'hunt';         params: { count: number; grounds: SerializedVec3; /** Try the food stored here first. */ chestPos?: SerializedVec3 } }
   | { id: string; type: 'shelter';      params: Record<string, never> }
   | { id: string; type: 'wander';       params: { home: SerializedVec3; radius: number } }
+  | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
+  | { id: string; type: 'pack_chest';   params: Record<string, never> }
   | { id: string; type: 'mine';         params: { blockName: string; count: number; chestPos?: SerializedVec3 } }
   | { id: string; type: 'collect_wood'; params: { count: number; chestPos?: SerializedVec3 } }
   | { id: string; type: 'deposit';      params: { chestPos: SerializedVec3 } }

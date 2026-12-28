@@ -7,5 +7,6 @@
 
 # Written while running; they describe one specific world
 /storages.json
+/colony.json
 /relationships.json
 /groups.json
