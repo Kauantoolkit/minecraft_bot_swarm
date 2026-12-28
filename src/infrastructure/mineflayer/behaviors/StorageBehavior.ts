@@ -3,7 +3,7 @@ import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import type { Block } from 'prismarine-block';
-import { isEdible, surplusOf } from '../../../domain/value-objects/CarryPolicy';
+import { countWhere, isEdible, surplusOf } from '../../../domain/value-objects/CarryPolicy';
 import { createDryMovements } from '../physics/PhysicsPatch';
 import { goTo } from './navigation';
 import type { Cargo, ItemSummary, Supply } from '../../../ipc/messages';
@@ -34,12 +34,23 @@ function normalizeBlockPos(pos: Vec3): Vec3 {
 export type ChestSeenFn = (position: Vec3, items: ItemSummary[], usedSlots: number) => void;
 type Chest = Awaited<ReturnType<MineflayerBot['openContainer']>>;
 
+const BUILDING_STONE = 'cobblestone';
+/** For the wall, the roof and the repairs of a base, with some to spare. */
+const STONE_ENOUGH = 320;
+const RUBBLE = new Set(['andesite', 'diorite', 'granite', 'tuff', 'gravel', 'dirt', 'cobbled_deepslate']);
+/** This far under the chest a bot is in the mine. */
+const MINE_DEPTH = 4;
+
 export class StorageBehavior {
+  /** Building stone in each chest this bot has opened. */
+  private readonly stoneSeen = new Map<string, number>();
+
   /** The colony plans with what each bot sees when it opens a chest. */
   constructor(private readonly onSeen: ChestSeenFn = () => {}) {}
 
   private close(chest: Chest, position: Vec3): void {
     const items = chest.containerItems();
+    this.stoneSeen.set(position.toString(), countWhere(items, name => name === BUILDING_STONE));
     this.onSeen(position, items.map(({ name, count }) => ({ name, count })), items.length);
     chest.close();
   }
@@ -106,6 +117,7 @@ export class StorageBehavior {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
     const targetPos = normalizeBlockPos(chestPos);
+    if (targetPos.y - mfBot.entity.position.y > MINE_DEPTH) await this.leaveRubble(mfBot);
 
     const block = await this.goToChest(mfBot, targetPos);
 
@@ -130,6 +142,15 @@ export class StorageBehavior {
       console.log(`[Storage] ${domainBot.username}: deposited ${delivered.join(', ') || 'nothing'}`);
     } finally {
       this.close(chest, targetPos);
+    }
+  }
+
+  /** Leaves down in the mine the stone nobody is going to use, which would fill the chests. */
+  private async leaveRubble(mfBot: MineflayerBot): Promise<void> {
+    const stored = [...this.stoneSeen.values()].reduce((sum, count) => sum + count, 0);
+    for (const { name, count } of surplusOf(mfBot.inventory.items())) {
+      if (!RUBBLE.has(name) && !(name === BUILDING_STONE && stored >= STONE_ENOUGH)) continue;
+      await mfBot.toss(mfBot.registry.itemsByName[name].id, null, count).catch(() => {});
     }
   }
 

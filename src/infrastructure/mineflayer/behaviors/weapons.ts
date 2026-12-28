@@ -6,6 +6,9 @@ const MATERIALS = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'];
 const WEAPONS = [
   ...MATERIALS.map(m => `${m}_sword`),
   ...MATERIALS.map(m => `${m}_axe`),
+  // Three times what a fist does
+  ...MATERIALS.map(m => `${m}_pickaxe`),
+  ...MATERIALS.map(m => `${m}_shovel`),
 ];
 
 /** Since 1.9 a swing only deals full damage after the weapon recharges. */
@@ -14,7 +17,11 @@ export function attackDelayMs(mfBot: MineflayerBot): number {
   if (held.endsWith('_sword')) return 650;
   if (held.endsWith('_axe')) return 1250;
   if (held.endsWith('_pickaxe') || held.endsWith('_shovel')) return 900;
-  return 300;
+  return 520; // whoever was just hit takes nothing for half a second
+}
+
+export function hasWeapon(mfBot: MineflayerBot): boolean {
+  return mfBot.inventory.items().some(item => WEAPONS.includes(item.name));
 }
 
 export async function equipBestWeapon(mfBot: MineflayerBot): Promise<void> {

@@ -2,16 +2,16 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
-import { BaseSite, isStairCell, YARD_HEIGHT, YARD_RADIUS } from '../../../domain/value-objects/BasePlan';
+import { BaseSite, GROUNDS_RADIUS, isStairCell, YARD_HEIGHT, YARD_RADIUS } from '../../../domain/value-objects/BasePlan';
 import { isLog } from '../../../domain/value-objects/CarryPolicy';
 import { MetaStore } from '../BotMeta';
 import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
-import { fillCell, isSolid } from './placement';
+import { clearPlant, fillCell, isSolid } from './placement';
 
-const SURVEY_RADIUS = 40;
 const SURVEY_STEP = 3;
-/** Room for the yard and a way around it. */
-const FLAT_RADIUS = 7;
+const SURVEY_RADIUS = SURVEY_STEP * 13; // so that the place itself is one of those it looks at
+/** Room for the yard, the wall, the moat and a way around them. */
+const FLAT_RADIUS = GROUNDS_RADIUS + 1;
 const TREE_COST = 3;
 const SMELT_MS = 10_000;
 const FIXTURES = /chest|crafting_table|furnace|torch/;
@@ -21,13 +21,15 @@ interface Column { y: number; hasTree: boolean }
 /** Building a base: choosing the place, the yard, and what stands in it. */
 export class BaseBehavior {
   /** The flattest dry place around. Returns where the feet go in the middle of it. */
-  survey(domainBot: Bot, near: Vec3): Vec3 {
+  survey(domainBot: Bot, near: Vec3, isExact: boolean): Vec3 | null {
     const mfBot = this.require(domainBot);
+    // Whoever picks a place on the map does not say how high it is
+    const height = isExact ? Math.floor(mfBot.entity.position.y) : near.y;
     const columns = new Map<string, Column | null>();
     const columnAt = (x: number, z: number): Column | null => {
       const key = `${x},${z}`;
       let column = columns.get(key);
-      if (column === undefined) columns.set(key, column = this.surfaceAt(mfBot, x, near.y, z));
+      if (column === undefined) columns.set(key, column = this.surfaceAt(mfBot, x, height, z));
       return column;
     };
 
@@ -46,11 +48,12 @@ export class BaseBehavior {
         if (!isUsable) continue;
         const level = area.map(c => c.y).sort((a, b) => a - b)[Math.floor(area.length / 2)];
         const work = area.reduce((sum, c) => sum + Math.abs(c.y - level) + (c.hasTree ? TREE_COST : 0), 0);
-        const cost = work + Math.hypot(dx, dz) / 2;
+        // In water or over a cliff it is the closest place there is
+        const cost = isExact ? Math.hypot(dx, dz) : work + Math.hypot(dx, dz) / 2;
         if (!best || cost < best.cost) best = { center: new Vec3(x, level + 1, z), cost };
       }
     }
-    if (!best) throw new Error('No dry land for a base here');
+    if (!best) return null; // water all around
     console.log(`[Base] ${domainBot.username}: the base goes at ${best.center} (cost ${Math.round(best.cost)})`);
     return best.center;
   }
@@ -139,8 +142,12 @@ export class BaseBehavior {
         await goTo(mfBot, new goals.GoalNear(spot.x, spot.y, spot.z, 2));
       }
       await waitForPeace(mfBot);
-      const inTheWay = mfBot.blockAt(spot);
-      if (inTheWay && isSolid(inTheWay)) await mfBot.dig(inTheWay, true).catch(() => {});
+      // Also above it: a chest under a block does not open
+      for (const cell of [spot.offset(0, 1, 0), spot]) {
+        const inTheWay = mfBot.blockAt(cell);
+        if (inTheWay && isSolid(inTheWay)) await mfBot.dig(inTheWay, true).catch(() => {});
+      }
+      await clearPlant(mfBot, spot);
       const item = mfBot.inventory.items().find(i => i.name === itemName);
       if (!item) throw new Error(`No ${itemName} to place`);
       const ground = mfBot.blockAt(spot.offset(0, -1, 0));
@@ -162,7 +169,10 @@ export class BaseBehavior {
     if (block?.name !== 'furnace') throw new Error('The furnace is gone');
     const furnace = await mfBot.openFurnace(block);
     try {
-      if (furnace.outputItem()) await furnace.takeOutput(); // left by somebody who had to go
+      // Left by somebody who had to go; what does not match would keep the new load out
+      if (furnace.outputItem()) await furnace.takeOutput();
+      if (furnace.inputItem() && furnace.inputItem().name !== input) await furnace.takeInput();
+      if (furnace.fuelItem() && furnace.fuelItem().name !== fuel) await furnace.takeFuel();
       const idOf = (name: string) => mfBot.registry.itemsByName[name].id;
       await furnace.putFuel(idOf(fuel), null, fuelCount);
       await furnace.putInput(idOf(input), null, count);

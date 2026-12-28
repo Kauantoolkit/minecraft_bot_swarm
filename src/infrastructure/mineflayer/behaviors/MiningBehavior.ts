@@ -6,11 +6,15 @@ import { BotState } from '../../../domain/value-objects/BotState';
 import { createMovements, createScaffoldMovements } from '../physics/PhysicsPatch';
 import { isInventoryFull } from './StorageBehavior';
 import { collectDrops } from './drops';
-import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
-import { fillCell, isSolid } from './placement';
+import { digInPeace, goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
+import { lightUp, shouldLight } from './lighting';
+import { isSolid } from './placement';
+import { openingsAround, sealAround, shoreUp } from './sealing';
+import { canCut, GoalWithinReach, isAcrossWater, isTaken, isTrunk } from './trees';
 import { isBuiltGround } from '../sites';
-import { BaseSite, MAX_STEPS, mineStep } from '../../../domain/value-objects/BasePlan';
-import { MINE_BLOCKED } from '../../../ipc/messages';
+import { isLog } from '../../../domain/value-objects/CarryPolicy';
+import { BaseSite, isAtBottom, isStairCell, mineLength, mineStep } from '../../../domain/value-objects/BasePlan';
+import { MINE_ENDED } from '../../../ipc/messages';
 
 /** Called by mining loops when the inventory is full. Implementations deposit to a chest. */
 export type DepositFn = (bot: Bot) => Promise<void>;
@@ -51,9 +55,13 @@ function matchesAt(b: { type: number; position: Vec3 | null }, typeId: number, a
   return b.type === typeId && (!b.position || accepts(b.position));
 }
 
-function touchesLava(mfBot: MineflayerBot, pos: Vec3): boolean {
+function touches(mfBot: MineflayerBot, pos: Vec3, liquid: 'lava' | 'water'): boolean {
   return [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
-    .some(([x, y, z]) => mfBot.blockAt(pos.offset(x, y, z))?.name === 'lava');
+    .some(([x, y, z]) => mfBot.blockAt(pos.offset(x, y, z))?.name === liquid);
+}
+
+function touchesLava(mfBot: MineflayerBot, pos: Vec3): boolean {
+  return touches(mfBot, pos, 'lava');
 }
 
 function isBlockUnderwater(mfBot: MineflayerBot, pos: Vec3 | null): boolean {
@@ -100,13 +108,16 @@ function isBlockAccessible(mfBot: MineflayerBot, pos: Vec3 | null): boolean {
 /** Worth leaving the staircase for, when this close to it. */
 const ORES = new Set(['iron_ore', 'deepslate_iron_ore', 'coal_ore', 'deepslate_coal_ore']);
 const ORE_RANGE = 6;
+/** Coal is everywhere on the way down, and stopping for all of it keeps the mine from the iron. */
+const COAL_PER_TRIP = 8;
 
 /** Lava or water next to it would come in, and what the colony built stays where it is. */
-export function isDangerousToOpen(mfBot: MineflayerBot, cell: Vec3): boolean {
-  const isLiquid = (pos: Vec3) => ['water', 'lava'].includes(mfBot.blockAt(pos)?.name ?? '');
+export function isDangerousToOpen(mfBot: MineflayerBot, cell: Vec3, isWaterFine = false): boolean {
+  const liquids = isWaterFine ? ['lava'] : ['water', 'lava'];
+  const isLiquid = (pos: Vec3) => liquids.includes(mfBot.blockAt(pos)?.name ?? '');
   const sides = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   return sides.some(([x, y, z]) => isLiquid(cell.offset(x, y, z)))
-    || /chest|crafting_table|furnace|torch/.test(mfBot.blockAt(cell)?.name ?? '');
+    || /chest|crafting_table|furnace/.test(mfBot.blockAt(cell)?.name ?? '');
 }
 
 /** Tools break halfway through a task. Stone dug without a pickaxe drops nothing and wears out the sword. */
@@ -119,6 +130,8 @@ function requireToolFor(mfBot: MineflayerBot, blockType: { name: string; harvest
 const MISSING_BLOCK_LOG_COOLDOWN_MS = 15_000;
 /** After this many unreachable targets it is better to try somewhere else. */
 const MAX_FAILED_TARGETS = 6;
+/** A walk this long is still better than climbing. */
+const EASY_WOOD_RANGE = 24;
 
 export class MiningBehavior {
   private readonly lastMissingBlockLog = new Map<string, number>();
@@ -159,7 +172,10 @@ export class MiningBehavior {
       `[Mining] ${username}: indo até bloco "${expectedName}" em (${pos.x}, ${pos.y}, ${pos.z})`,
     );
 
-    const goalReached = await goTo(mfBot, new goals.GoalGetToBlock(pos.x, pos.y, pos.z), 20_000);
+    const goal = isLog(expectedName)
+      ? new GoalWithinReach(pos.x, pos.y, pos.z)
+      : new goals.GoalGetToBlock(pos.x, pos.y, pos.z);
+    const goalReached = await goTo(mfBot, goal, 20_000);
 
     const block = mfBot.blockAt(pos);
     if (!block || block.name !== expectedName) {
@@ -168,10 +184,9 @@ export class MiningBehavior {
       );
       return false;
     }
-    if (block.position.distanceTo(mfBot.entity.position) > 5) {
-      const reason = goalReached ? 'distância de quebra ainda alta' : 'não achou caminho a tempo';
+    if (!goalReached && block.position.distanceTo(mfBot.entity.position) > 5) {
       console.warn(
-        `[Mining] ${username}: parou em "${expectedName}" (${pos.x}, ${pos.y}, ${pos.z}) — ${reason}`,
+        `[Mining] ${username}: parou em "${expectedName}" (${pos.x}, ${pos.y}, ${pos.z}) — não achou caminho a tempo`,
       );
       return false;
     }
@@ -249,15 +264,25 @@ export class MiningBehavior {
         mfBot.pathfinder.setMovements(movementsFn(mfBot));
       }
 
-      const block = mfBot.findBlock({
+      const find = (accepts: (pos: Vec3) => boolean) => mfBot.findBlock({
         matching: b => matchesAt(b, blockType.id, pos =>
           pos.y >= lowest
-          && (blockName !== 'stone' || !isBuiltGround(pos))
+          // Next to a river the water comes into the hole, with the bot in it
+          && (blockName !== 'stone' || (!isBuiltGround(pos) && !touches(mfBot, pos, 'water')))
           && !failedPositions.has(`${pos.x},${pos.y},${pos.z}`)
+          && accepts(pos)
           && !isBlockUnderwater(mfBot, pos)
           && !touchesLava(mfBot, pos)),
         maxDistance: 64,
       });
+      const isTree = (pos: Vec3) => canCut(mfBot, pos) && isTrunk(mfBot, pos);
+      const block = isLog(blockName)
+        // Climbing leaves a tower of earth behind, so first whatever can be cut from the ground
+        ? find(pos => pos.distanceTo(mfBot.entity.position) < EASY_WOOD_RANGE
+            && !isTaken(mfBot, pos) && canCut(mfBot, pos, false) && isTree(pos) && !isAcrossWater(mfBot, pos))
+          ?? find(pos => !isTaken(mfBot, pos) && isTree(pos) && !isAcrossWater(mfBot, pos))
+          ?? find(pos => isTree(pos) && !isAcrossWater(mfBot, pos)) ?? find(isTree)
+        : find(() => true);
       if (!block) {
         const pos = mfBot.entity?.position;
         const posStr = pos ? `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}` : '?';
@@ -376,27 +401,49 @@ export class MiningBehavior {
     if (!mfBot) return;
 
     let dug = 0;
-    for (let index = 0; index < MAX_STEPS && dug < count && !isInventoryFull(mfBot); index++) {
+    let sealed = 0;
+    let last: Vec3 | null = null;
+    const isOwn = (cell: Vec3) => cell.y >= site.center.y || isStairCell(site, cell);
+    // The first blocks out are earth, and what the base is waiting for is the stone
+    const stone = () => mfBot.inventory.items().reduce((sum, i) => (i.name === 'cobblestone' ? sum + i.count : sum), 0);
+    const carried = stone();
+    for (let index = 0; index < mineLength(site, lane) && stone() - carried < count && !isInventoryFull(mfBot); index++) {
       const { feet, cells } = mineStep(site, lane, index);
       const above = index > 0 ? mineStep(site, lane, index - 1).feet : null;
       if (cells.some(cell => !mfBot.blockAt(cell)) && above) await this.standAt(mfBot, above, feet);
-      if (!cells.some(cell => isSolid(mfBot.blockAt(cell)))) continue;
+      if (!cells.some(cell => isSolid(mfBot.blockAt(cell))) && openingsAround(mfBot, cells, isOwn).length === 0) {
+        if (above && shouldLight(mfBot, above) && await this.standAt(mfBot, above, feet)) await lightUp(mfBot);
+        continue;
+      }
 
-      if (cells.some(cell => isDangerousToOpen(mfBot, cell))) throw new Error(MINE_BLOCKED);
-      if (!await this.standAt(mfBot, above, feet)) throw new Error('Could not get to the mine');
+      if (!await this.standAt(mfBot, above, feet)) {
+        const { x, y, z } = mfBot.entity.position.floored();
+        console.warn(`[Mining] ${domainBot.username}: no way from (${x}, ${y}, ${z}) to step ${index} of lane ${lane}, ${feet}`);
+        throw new Error('Could not get to the mine');
+      }
+      // Before opening it, or the water would already be in; and after, for what gravel left when it fell
+      if (openingsAround(mfBot, cells, isOwn).length > 0) await shoreUp(mfBot, feet);
+      sealed += await sealAround(mfBot, cells, isOwn);
       for (const cell of cells) dug += await this.clearCell(mfBot, cell);
-      // Over a cave the staircase needs a floor of its own
-      const floor = feet.offset(0, -1, 0);
-      if (!isSolid(mfBot.blockAt(floor))) await fillCell(mfBot, floor);
+      sealed += await sealAround(mfBot, cells, isOwn);
+      if (!isSolid(mfBot.blockAt(feet.offset(0, -1, 0)))) throw new Error('No blocks left to go on through the cave');
       await collectDrops(mfBot, feet, 3);
-      dug += await this.digOresAround(mfBot, domainBot.username, feet);
+      await lightUp(mfBot);
+      // On the way down the walls of the staircase stay whole: ore is for the tunnel, where the iron is
+      if (isAtBottom(site.center, feet)) dug += await this.digOresAround(mfBot, domainBot.username, feet);
+      last = feet;
     }
+    // Back from the hole of the last ore: from here the way home is the staircase
+    if (last) await goTo(mfBot, new goals.GoalBlock(last.x, last.y, last.z), 15_000);
     console.log(`[Mining] ${domainBot.username}: ${dug} blocks out of the mine`);
-    if (dug === 0) throw new Error(MINE_BLOCKED);
+    if (sealed > 0) console.log(`[Mining] ${domainBot.username}: closed ${sealed} holes in the mine`);
+    if (dug + sealed === 0) throw new Error(MINE_ENDED);
   }
 
   private async digOresAround(mfBot: MineflayerBot, username: string, feet: Vec3): Promise<number> {
-    const positions = mfBot.findBlocks({ matching: b => ORES.has(b.name), maxDistance: ORE_RANGE, count: 8, point: feet })
+    const coal = mfBot.inventory.items().filter(item => item.name === 'coal').reduce((sum, item) => sum + item.count, 0);
+    const isWanted = (name: string) => ORES.has(name) && (coal < COAL_PER_TRIP || !name.endsWith('coal_ore'));
+    const positions = mfBot.findBlocks({ matching: b => isWanted(b.name), maxDistance: ORE_RANGE, count: 8, point: feet })
       .filter(pos => !isBuiltGround(pos) && !isDangerousToOpen(mfBot, pos));
     let dug = 0;
     for (const pos of positions) {
@@ -404,6 +451,7 @@ export class MiningBehavior {
       if (!ore || !ORES.has(ore.name)) continue;
       requireToolFor(mfBot, ore);
       if (await this.safeDig(mfBot, username, pos, ore.name)) dug++;
+      await lightUp(mfBot); // the ore can be on the wall of a cave
     }
     return dug;
   }
@@ -426,8 +474,7 @@ export class MiningBehavior {
       if (!block || !isSolid(block)) break;
       requireToolFor(mfBot, block);
       if (!mfBot.canDigBlock(block)) throw new Error(`Cannot reach ${block.name} in the mine`);
-      await this.autoEquipToolFor(mfBot, block);
-      await mfBot.dig(block, true);
+      await digInPeace(mfBot, block);
       removed++;
       await sleep(150);
     }

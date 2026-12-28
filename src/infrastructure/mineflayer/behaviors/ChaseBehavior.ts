@@ -7,6 +7,8 @@ import { Bot } from '../../../domain/entities/Bot';
 import { bearingFrom, RING_RADIUS, ringSpot, turnBetween } from '../../../domain/value-objects/HuntRing';
 import { MetaStore } from '../BotMeta';
 import { createMovements } from '../physics/PhysicsPatch';
+import { siteNear } from '../sites';
+import { isUnderground } from './climb';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { attackDelayMs, equipBestWeapon } from './weapons';
 
@@ -30,6 +32,20 @@ const RUN_SPEED = 5.6; // blocks per second
 const RETREAT_HEALTH = 10;
 const RETREAT_DISTANCE = 28;
 const RETREAT_MS = 10_000;
+
+/** Farther down than this is a cave under the place, and not the place. */
+const MAX_DROP = 8;
+const STAIRCASE_RANGE = 120;
+const STAIRCASE_MS = 90_000;
+
+/** Close to a point of the map, without counting the caves under it. */
+class GoalNearAbove extends goals.GoalNearXZ {
+  constructor(x: number, z: number, range: number, private readonly lowest: number) { super(x, z, range); }
+
+  isEnd(node: Parameters<goals.GoalNearXZ['isEnd']>[0]): boolean {
+    return node.y >= this.lowest && super.isEnd(node);
+  }
+}
 
 /** Hunting one player together with other bots. */
 export class ChaseBehavior {
@@ -82,6 +98,12 @@ export class ChaseBehavior {
   private async closeIn(mfBot: MineflayerBot, target: Vec3, bearing: number | null): Promise<void> {
     await waitForPeace(mfBot);
     const self = mfBot.entity.position;
+    const home = siteNear(self, STAIRCASE_RANGE);
+    if (home && target.y - self.y > MAX_DROP && isUnderground(mfBot)) {
+      // The place over its head cannot be reached from down there: out by the staircase of the base first
+      const { x, y, z } = home.center;
+      if (await goTo(mfBot, new goals.GoalNear(x, y, z, 3), STAIRCASE_MS)) return;
+    }
     let spot: { x: number; z: number } = target;
     if (bearing !== null) {
       const current = bearingFrom(target, self);
@@ -99,7 +121,7 @@ export class ChaseBehavior {
       const x = Math.floor(self.x + (spot.x - self.x) * share);
       const z = Math.floor(self.z + (spot.z - self.z) * share);
       // Short, because the target moves
-      await goTo(mfBot, new goals.GoalNearXZ(x, z, 3), 6_000);
+      await goTo(mfBot, new GoalNearAbove(x, z, 3, Math.min(self.y, target.y) - MAX_DROP), 6_000);
     }
     await sleep(250);
   }

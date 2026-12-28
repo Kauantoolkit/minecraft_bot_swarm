@@ -18,6 +18,15 @@ const TASKS = {
   haul: 'Levando carga entre bases',
   survey: 'Escolhendo o lugar da base',
   level_yard: 'Aplanando o pátio',
+  dig_moat: 'Cavando a vala',
+  raise_wall: 'Erguendo o muro',
+  raise_roof: 'Fechando o telhado',
+  fit_moat: 'Pondo escadas e alçapões na vala',
+  flood_moat: 'Levando água para a vala',
+  harvest_moat: 'Matando o que caiu na vala',
+  scout: 'Procurando árvores',
+  keep_watch: 'De guarda no portão',
+  outfit: 'Fazendo armadura e espada de ferro',
   inspect: 'Conferindo um baú',
   make: 'Fabricando',
   place: 'Montando a base',
@@ -46,17 +55,22 @@ async function getJson(url) {
   return response.json();
 }
 
-async function post(url, body) {
+/** The answer, or null when it was refused or nobody answered. */
+async function ask(url, body) {
   try {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    return response.ok;
+    return response.ok ? await response.json() : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+async function post(url, body) {
+  return await ask(url, body) !== null;
 }
 
 const command = text => post('/api/command', { command: text });
@@ -384,6 +398,22 @@ $('mark').addEventListener('submit', async event => {
     ? `${username} marcado. A caça começa quando um bot vir o jogador de dia.`
     : 'Não marcado. Use o nome exato de um jogador que não seja bot da colônia.');
   if (marked) $('target-name').value = '';
+  await refresh();
+});
+
+const PLACED = {
+  first: 'Combinado: a base vai ser em',
+  next: 'Combinado: a próxima base vai ser em',
+  taken: 'Já tem uma base perto demais de',
+};
+
+$('place').addEventListener('submit', async event => {
+  event.preventDefault();
+  const [x, z] = [$('place-x').valueAsNumber, $('place-z').valueAsNumber];
+  const answer = await ask('/api/orch', { action: 'choose_base', x, z });
+  setText($('place-result'), answer
+    ? `${PLACED[answer.chosenFor]} ${x}, ${z}.`
+    : 'Não enviado. Confira se o programa dos bots está rodando.');
   await refresh();
 });
 

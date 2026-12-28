@@ -1,7 +1,7 @@
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { Bot } from '../domain/entities/Bot';
 import type { BaseSite } from '../domain/value-objects/BasePlan';
-import { NOTHING_TO_CARRY, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
+import { NO_TREES, NOTHING_TO_CARRY, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 
@@ -41,21 +41,23 @@ export class TaskRunner {
 
   cancel(): void {
     if (this.occupied) this.adapter.setCancelled(this.bot, true);
-    this.adapter.stop(this.bot);
+    // Not stop(): at dusk everybody changes tasks, and a zombie does not wait for that
+    this.adapter.stopWork(this.bot);
     this._cancelResolve?.();
   }
 
   /** For when the connection drops: whatever was running may never settle by itself. */
   abandon(): void {
     this.cancel();
+    this.adapter.stop(this.bot);
     this._abandon?.();
   }
 
   run(descriptor: TaskDescriptor): Promise<unknown> {
     return this.occupy(descriptor.id, () => {
       // A mode the operator left on (guard, follow...) would fight the task for the bot
-      this.adapter.stop(this.bot);
-      // stop() also turns self-defense off, and no task should run without it
+      this.adapter.stopWork(this.bot);
+      // The operator may have turned it off, and no task should run without it
       this.adapter.startDefend(this.bot, DEFEND_RADIUS);
       return this.execute(descriptor);
     });
@@ -107,6 +109,14 @@ export class TaskRunner {
     await this.adapter.fetch(this.bot, supplies);
   }
 
+  /** The mine goes on even with fewer torches than planned. */
+  private async makeTorches(supplies: Supply[]): Promise<void> {
+    if (supplies.length === 0) return;
+    await this.collectSupplies(supplies)
+      .then(() => this.adapter.make(this.bot, 'torch', TORCHES_PER_TRIP))
+      .catch((err: Error) => console.warn(`[Tasks] ${this.bot.username}: fewer torches than planned: ${err.message}`));
+  }
+
   private async execute(d: TaskDescriptor): Promise<void> {
     switch (d.type) {
       case 'idle':
@@ -115,6 +125,7 @@ export class TaskRunner {
 
       case 'gear':
         await this.collectSupplies(d.params.supplies);
+        if (d.params.forest && !this.adapter.seesWood(this.bot)) await this.approach(toVec3(d.params.forest));
         await this.adapter.gearUp(this.bot);
         break;
 
@@ -124,6 +135,9 @@ export class TaskRunner {
           const taken = await this.adapter.withdrawFood(this.bot, toVec3(d.params.chestPos), d.params.count);
           if (taken > 0) break;
         }
+        await this.approach(toVec3(d.params.grounds)).catch((err: Error) => {
+          if (err.message === 'cancelled') throw err; // otherwise it hunts from wherever it got to
+        });
         await this.adapter.hunt(this.bot, d.params.count, toVec3(d.params.grounds));
         break;
 
@@ -133,6 +147,10 @@ export class TaskRunner {
 
       case 'shelter':
         await this.adapter.shelterUntilDay(this.bot);
+        break;
+
+      case 'break_free':
+        await this.adapter.breakFree(this.bot);
         break;
 
       case 'wander':
@@ -155,15 +173,73 @@ export class TaskRunner {
       }
 
       case 'dig_mine':
+        await this.makeTorches(d.params.supplies);
         await this.adapter.digStairs(this.bot, toSite(d.params.site), d.params.lane, d.params.count);
         break;
 
+      case 'raise_roof': {
+        const site = toSite(d.params.site);
+        await this.collectSupplies(d.params.supplies);
+        await this.adapter.make(this.bot, 'cobblestone_slab', Math.min(this.adapter.missingInRoof(this.bot, site), SLABS_AT_ONCE));
+        await this.adapter.raiseRoof(this.bot, site);
+        break;
+      }
+
+      case 'fit_moat': {
+        const { trapdoor, supplies } = d.params;
+        const site = toSite(d.params.site);
+        await this.collectSupplies(supplies);
+        // Only what is missing: most mornings that is nothing
+        const { ladders, traps } = this.adapter.missingInMoat(this.bot, site);
+        await this.adapter.make(this.bot, 'ladder', ladders);
+        await this.adapter.make(this.bot, trapdoor, traps);
+        await this.adapter.fitOutMoat(this.bot, site, trapdoor);
+        break;
+      }
+
+      case 'flood_moat':
+        await this.collectSupplies(d.params.supplies);
+        await this.adapter.make(this.bot, 'cobblestone_slab', 1);
+        await this.adapter.floodMoat(this.bot, toSite(d.params.site));
+        break;
+
+      case 'harvest_moat':
+        await this.adapter.harvestMoat(this.bot, toSite(d.params.site));
+        break;
+
+      case 'keep_watch':
+        await this.adapter.keepWatch(this.bot, toSite(d.params.site));
+        break;
+
       case 'survey':
-        this.onSiteFound(this.adapter.survey(this.bot, toVec3(d.params.near)));
+        if (d.params.isExact) await this.approach(toVec3(d.params.near));
+        else if (!this.adapter.seesWood(this.bot)) throw new Error(NO_TREES); // nothing to build a colony with
+        this.onSiteFound(await this.adapter.findSite(this.bot, toVec3(d.params.near), d.params.isExact));
+        break;
+
+      case 'scout':
+        if (!await this.adapter.scoutWood(this.bot, d.params.heading)) throw new Error(NO_TREES);
         break;
 
       case 'level_yard':
         await this.adapter.levelYard(this.bot, toSite(d.params.site), d.params.fromEnd);
+        break;
+
+      case 'dig_moat':
+        await this.adapter.digMoat(this.bot, toSite(d.params.site), d.params.start);
+        break;
+
+      case 'raise_wall':
+        await this.collectSupplies(d.params.supplies);
+        await this.adapter.raiseWall(this.bot, toSite(d.params.site), d.params.start);
+        break;
+
+      case 'outfit':
+        await this.collectSupplies(d.params.supplies);
+        for (const piece of d.params.pieces) {
+          await this.adapter.make(this.bot, piece, 1);
+          await this.adapter.wearArmor(this.bot);
+        }
         break;
 
       case 'inspect':
@@ -269,9 +345,14 @@ export function toVec3(v: SerializedVec3): Vec3 {
   return new Vec3(v.x, v.y, v.z);
 }
 
-export function toSite({ center, mineSide }: SerializedSite): BaseSite {
-  return { center: toVec3(center), mineSide };
+export function toSite({ center }: SerializedSite): BaseSite {
+  return { center: toVec3(center) };
 }
+
+/** Made from what `mineTask` in the orchestrator asks for. */
+const TORCHES_PER_TRIP = 12;
+/** From ROOF_LOAD: three blocks make six slabs. */
+const SLABS_AT_ONCE = 96;
 
 function total(supplies: Supply[]): number {
   return supplies.reduce((sum, { count }) => sum + count, 0);

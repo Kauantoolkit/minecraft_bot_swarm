@@ -9,19 +9,34 @@ export function isFree(block: Block | null): boolean {
   return block !== null && REPLACEABLE.has(block.name);
 }
 
+/** Flowers, petals and tall grass: nothing goes over them, but a touch takes them away. */
+function isPlant(block: Block | null): boolean {
+  return block !== null && block.boundingBox === 'empty' && block.hardness === 0 && !/torch|fire|rail|redstone|tripwire/.test(block.name);
+}
+
+/** Has to come before placing anything where flowers can be. */
+export async function clearPlant(mfBot: MineflayerBot, cell: Vec3): Promise<void> {
+  const block = mfBot.blockAt(cell);
+  if (block && isPlant(block)) await mfBot.dig(block, true).catch(() => {});
+}
+
 export function isSolid(block: Block | null): boolean {
   return block !== null && block.boundingBox === 'block';
 }
 
 const FILLERS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite'];
 
-/** Closes a cell with plain earth or stone. Returns false when the bot has none or cannot reach. */
-export async function fillCell(mfBot: MineflayerBot, cell: Vec3): Promise<boolean> {
-  for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+/** To stand on, because these fall when there is nothing under them. */
+export const STEPS = [...FILLERS, 'sand', 'red_sand', 'gravel'];
+
+/** Closes a cell, with plain earth or stone unless told otherwise. Returns false when the bot has none or cannot reach. */
+export async function fillCell(mfBot: MineflayerBot, cell: Vec3, blocks = FILLERS): Promise<boolean> {
+  for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
     const support = mfBot.blockAt(cell.offset(x, y, z));
     if (!support || !isSolid(support)) continue;
-    const item = mfBot.inventory.items().find(i => FILLERS.includes(i.name));
+    const item = mfBot.inventory.items().find(i => blocks.includes(i.name));
     if (!item) return false;
+    await clearPlant(mfBot, cell);
     await mfBot.equip(item, 'hand');
     await mfBot.placeBlock(support, new Vec3(-x, -y, -z)).catch(() => {});
     if (isSolid(mfBot.blockAt(cell))) return true;
@@ -47,7 +62,8 @@ function* spotsAround(mfBot: MineflayerBot, needsFreeTop: boolean): Generator<Ve
           // The bot's hitbox can overlap a neighbour block when it is off-center
           if (spot.offset(0.5, 0, 0.5).xzDistanceTo(mfBot.entity.position) < 1) continue;
           if (occupied.has(spot.toString()) || isKeptFree(spot)) continue;
-          if (!isFree(mfBot.blockAt(spot)) || !isSolid(mfBot.blockAt(spot.offset(0, -1, 0)))) continue;
+          const current = mfBot.blockAt(spot);
+          if (!(isFree(current) || isPlant(current)) || !isSolid(mfBot.blockAt(spot.offset(0, -1, 0)))) continue;
           if (needsFreeTop && !isFree(mfBot.blockAt(spot.offset(0, 1, 0)))) continue;
           yield spot;
         }
@@ -79,6 +95,7 @@ export async function placeNearby(mfBot: MineflayerBot, itemName: string): Promi
   for (const spot of spotsAround(mfBot, needsFreeTop)) {
     const item = mfBot.inventory.items().find(i => i.name === itemName);
     if (!item) throw new Error(`No ${itemName} in inventory`);
+    await clearPlant(mfBot, spot);
     await mfBot.equip(item, 'hand');
     try {
       await mfBot.placeBlock(mfBot.blockAt(spot.offset(0, -1, 0))!, new Vec3(0, 1, 0));

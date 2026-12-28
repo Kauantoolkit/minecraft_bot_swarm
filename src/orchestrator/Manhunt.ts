@@ -19,8 +19,10 @@ const IN_PLACE_RANGE = 9;
 /** Hunters this close to the target can take part in the attack. */
 const NEARBY_RANGE = RING_RADIUS + 14;
 const NEARBY_HEIGHT = 20;
-/** How long the first ones nearby wait for the others. */
-const MUSTER_MS = 35_000;
+/** Blocks on foot that each block of climbing counts as. */
+const CLIMB_COST = 2;
+/** How long the first ones nearby wait for the others, who may be coming up from the mine. */
+const MUSTER_MS = 60_000;
 const MAX_HUNT_MS = 4 * 60_000;
 /** How long a target is left alone after winning, and after beating the bots. */
 const TRUCE_AFTER_KILL_MS = 5 * 60_000;
@@ -138,13 +140,13 @@ export class Manhunt {
     }
   }
 
-  /** Bots in shape for a fight, closest to the target first. */
+  /** Bots in shape for a fight, closest to the target first. Whoever is down in the mine takes a while to come up. */
   private candidates(bots: BotRecord[], homeOf: (rec: BotRecord) => SerializedVec3, at: SerializedVec3): BotRecord[] {
-    const distance = (rec: BotRecord) => flatDistance(rec.position!, at);
+    const distance = (rec: BotRecord) => flatDistance(rec.position!, at) + Math.max(0, at.y - rec.position!.y) * CLIMB_COST;
     return bots
       .filter(rec => rec.connected && rec.position && !isNight(rec.timeOfDay))
       .filter(rec => rec.health >= FIT_HEALTH && rec.food >= FIT_FOOD && hasStoneGear(rec.inventory))
-      .filter(rec => distance(rec) <= JOIN_RANGE && flatDistance(homeOf(rec), at) <= MAX_FROM_HOME)
+      .filter(rec => flatDistance(rec.position!, at) <= JOIN_RANGE && flatDistance(homeOf(rec), at) <= MAX_FROM_HOME)
       .sort((a, b) => distance(a) - distance(b));
   }
 

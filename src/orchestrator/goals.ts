@@ -2,7 +2,8 @@ import { isEdible, isFuel, isLog, isRawFood } from '../domain/value-objects/Carr
 
 export type GoalKey =
   | 'level' | 'chest' | 'food' | 'wood' | 'stone' | 'table' | 'furnace' | 'cook' | 'charcoal' | 'torches' | 'light'
-  | 'ore' | 'iron' | 'pickaxe' | 'bucket' | 'sword';
+  | 'roof' | 'traps' | 'moat' | 'wall' | 'gate' | 'ore' | 'iron' | 'pickaxe' | 'bucket' | 'outfit'
+  | 'water' | 'harvest';
 
 export interface Goal {
   key: GoalKey;
@@ -13,9 +14,10 @@ export interface Goal {
 /** What the colony knows about a base when it decides what to do next. */
 export interface BaseStatus {
   members: number;
-  /** Bots that already own each iron tool. */
+  /** Bots that already own an iron pickaxe. */
   ironPickaxes: number;
-  ironSwords: number;
+  /** Ingots it still takes for everybody to have armor and sword. */
+  ingotsToOutfit: number;
   chests: number;
   freeSlots: number;
   built: ReadonlySet<string>;
@@ -23,12 +25,27 @@ export interface BaseStatus {
 }
 
 export const COOKED_AT_ONCE = 8;
+/** One for each bot that fits in the mine, before the iron goes to armor. */
+const MINERS = 2;
+/** One for each side of the base. */
+export const MAX_BUILDERS = 4;
+/** Less than this is not worth a trip around the wall. */
+export const WALL_LOAD = 32;
+/** Stone for the slabs of half a roof. */
+export const ROOF_LOAD = 48;
+/** For the window over the moat and the holes of the channel. */
+export const WATER_STONE = 24;
 const TORCHES = 4;
+/** Wood for all the ladders and trapdoors of a moat, and a table to make them on. */
+export const TRAP_LOGS = 14;
+/** Armor and tools for a few more bots; whoever has nothing else to do digs for it. */
+const IRON_RESERVE = 128;
 const isNamed = (...names: string[]) => (name: string) => names.includes(name);
 
 /**
  * What a base needs now, one stage after the other: a place and a chest, wood
- * and stone, table and furnace, light, cooked food, and then iron for all.
+ * and stone, table and furnace, light, cooked food, moat and wall, and then
+ * iron: tools for the miners, armor and sword for everybody.
  * Nothing is asked for before what it depends on, or past what the next stages use.
  */
 export function goalsOf(base: BaseStatus): Goal[] {
@@ -37,8 +54,14 @@ export function goalsOf(base: BaseStatus): Goal[] {
   const want = (key: GoalKey, workers: number, isNeeded: boolean) => { if (isNeeded) goals.push({ key, workers }); };
 
   want('level', 2, !built.has('yard'));
-  want('chest', 1, base.chests === 0);
-  if (base.chests === 0) return goals;
+  // A chest placed before the ground is level can end up buried in it
+  if (base.chests === 0) {
+    // The table goes first, and the chest is made on it
+    want('table', 1, built.has('yard') && !built.has('table'));
+    want('chest', 1, built.has('yard') && built.has('table'));
+    want('wood', members, true);
+    return goals;
+  }
 
   const food = stored(isEdible);
   const logs = stored(isLog);
@@ -58,24 +81,40 @@ export function goalsOf(base: BaseStatus): Goal[] {
   want('light', 1, !isLit && torches >= TORCHES);
   want('torches', 1, !isLit && torches < TORCHES && coal >= 1 && logs >= 1);
   want('charcoal', 1, hasFurnace && !isLit && torches < TORCHES && coal === 0 && logs >= 4);
-  want('food', Math.ceil(members / 4), food < members * 2);
-  want('wood', 2, logs < 16);
+  // Two down in the mine and the others above. Everybody starts with a full stomach, so the food can wait
   want('stone', 2, stone < 24);
+  want('food', Math.ceil(members / 4), hasFurnace && food < members * 2);
+  want('wood', 2, logs < 16);
   want('cook', 1, hasFurnace && hasFuel && stored(isRawFood) >= COOKED_AT_ONCE);
   if (!isLit) return goals;
 
+  // The wall stands on the strip the moat is dug from, so the moat comes first
+  const hasMoat = built.has('moat');
+  want('moat', MAX_BUILDERS, !hasMoat);
+  // Before the wall: until the ladders are there, nobody who falls in gets out
+  want('traps', 1, hasMoat && !built.has('traps') && logs >= TRAP_LOGS);
+  want('wall', 2, hasMoat && !built.has('wall') && stone >= WALL_LOAD);
+  want('gate', 1, hasMoat && !built.has('gate') && built.has('wall') && logs >= 3);
+
+  want('roof', 1, built.has('wall') && built.has('gate') && !built.has('roof') && stone >= ROOF_LOAD);
+
+  const hasWater = built.has('water');
+  want('harvest', 1, hasWater && !built.has('harvest'));
+  want('water', 1, built.has('traps') && built.has('gate') && !hasWater && buckets > 0 && stone >= WATER_STONE);
+
   want('iron', 1, rawIron >= 3 && hasFuel);
-  // One pickaxe first: it is what makes the rest of the iron come faster
-  want('pickaxe', 1, ingots >= 3 && logs >= 1 && base.ironPickaxes === 0);
-  want('bucket', 1, ingots >= 3 && buckets === 0 && base.ironPickaxes > 0);
+  want('bucket', 1, ingots >= 3 && buckets === 0 && !hasWater && base.ironPickaxes > 0);
+  // These make the rest of the iron come faster
+  want('pickaxe', 1, ingots >= 3 && logs >= 1 && base.ironPickaxes < Math.min(MINERS, members));
+  want('outfit', 2, ingots >= 2 && logs >= 1 && base.ingotsToOutfit > 0);
   want('pickaxe', 1, ingots >= 3 && logs >= 1 && base.ironPickaxes < members);
-  want('sword', 1, ingots >= 2 && logs >= 1 && base.ironPickaxes === members && base.ironSwords < members);
-  const ironWanted = (members - base.ironPickaxes) * 3 + (members - base.ironSwords) * 2 + (buckets === 0 ? 3 : 0);
-  want('ore', 2, rawIron + ingots < ironWanted);
+  const ironWanted = (members - base.ironPickaxes) * 3 + base.ingotsToOutfit + (buckets === 0 ? 3 : 0);
+  want('ore', Math.max(2, members - 3), rawIron + ingots < ironWanted);
 
   // Reserves for whoever arrives and for the next constructions
   want('wood', 2, logs < 64);
   want('stone', 2, stone < 160);
   want('food', 2, food < members * 6);
+  want('ore', members, rawIron + ingots < IRON_RESERVE);
   return goals;
 }

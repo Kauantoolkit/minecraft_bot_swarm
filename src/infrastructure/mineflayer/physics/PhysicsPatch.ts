@@ -16,10 +16,12 @@
 
 import { Bot as MineflayerBot } from 'mineflayer';
 import { Movements } from 'mineflayer-pathfinder';
+import type { Block } from 'prismarine-block';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { ts } from '../utils';
-import { isBuiltGround, isKeptFree } from '../sites';
+import { isGate } from '../behaviors/gates';
+import { isBuiltGround, isGateSpot, isJumpOverMoat, isKeptFree, isMoat, isNearEntrance, isNextToMoat } from '../sites';
 
 // ─── Pure helpers ─────────────────────────────────────────────────────────────
 
@@ -60,16 +62,18 @@ const SCAFFOLDING_BLOCK_NAMES = [
 
 /** The pathfinder gives up on any move that costs more than 100. */
 const FORBIDDEN = 1_000;
+const EDGE_COST = 4;
+const CACTUS_COST = 8;
+const CACTUS_SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
 
 type McData = { blocksByName: Record<string, { id: number } | undefined>; itemsByName: Record<string, { id: number } | undefined> };
 
 function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = false): Movements {
   const mcData = require('minecraft-data')(mfBot.version) as McData;
   const movements = new Movements(mfBot);
-  
-  // 1. Desative Sprint para evitar dessincronia com os Physics Patches
-  movements.allowSprinting = false; 
-  movements.maxDropDown = 3;
+
+  // Counted down to the block it lands on, so this is a fall of 3, which does not hurt
+  movements.maxDropDown = 4;
   // Swimming is slow and bots drown: only cross water when going around is much longer
   (movements as Movements & { liquidCost: number }).liquidCost = 6; // missing in the typings
   
@@ -93,17 +97,63 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
     const block = mcData.blocksByName[name];
     if (block) movements.liquids.add(block.id);
   }
+  // Nobody goes down there, and whoever fell in has to be able to move
+  const isInTheMoat = !!mfBot.entity && isMoat(mfBot.entity.position.floored());
   // The body floats, so a path under the surface can never be followed
-  const underwater = (block: { position: Vec3; liquid?: boolean }) =>
+  const underwater = (block: { position: Vec3; liquid?: boolean }): number =>
     (block.liquid && ['water', ...WATER_PLANTS].includes(mfBot.blockAt(block.position.offset(0, 1, 0), false)?.name ?? '') ? 30 : 0);
-  (movements as unknown as { exclusionAreasStep: Array<typeof underwater> }).exclusionAreasStep.push(underwater);
+  (movements as unknown as { exclusionAreasStep: Array<typeof underwater> }).exclusionAreasStep.push(
+    underwater, block => (!isInTheMoat && isMoat(block.position) ? FORBIDDEN : 0),
+    // Around the base, not along the edge of the moat
+    block => (isNextToMoat(block.position) ? EDGE_COST : 0),
+    // Brushing against one hurts, and the body is not in the middle of the path when it runs.
+    // Where the world has not loaded yet, the pathfinder makes up a block without a position
+    block => (block.position && CACTUS_SIDES.some(side => mfBot.blockAt(block.position.plus(side), false)?.name === 'cactus') ? CACTUS_COST : 0),
+  );
+
+  // The gate of a base opens for whoever comes close (see gates.ts), so for a path it is not there
+  const looker = movements as unknown as {
+    getBlock(pos: Vec3, dx: number, dy: number, dz: number): Block & { safe: boolean; physical: boolean; height: number };
+  };
+  const getBlock = looker.getBlock.bind(movements);
+  looker.getBlock = (pos, dx, dy, dz) => {
+    const block = getBlock(pos, dx, dy, dz);
+    if (block.position && isGate(block) && isGateSpot(block.position)) {
+      block.safe = true;
+      block.physical = false;
+      block.height = pos.y + dy;
+    }
+    // The open trapdoors over the moat hold nobody
+    if (block.position && block.name.endsWith('_trapdoor') && isMoat(block.position)) {
+      block.safe = true;
+      block.physical = false;
+      block.height = pos.y + dy;
+    }
+    return block;
+  };
+
+  // The moat is crossed with a running jump; anywhere else bots only run when a task turns it on
+  let planned: boolean | null = null;
+  let isRunning = false;
+  Object.defineProperty(movements, 'allowSprinting', {
+    get: () => planned ?? (isRunning || (!!mfBot.entity && isNearEntrance(mfBot.entity.position))),
+    set: (value: boolean) => { isRunning = value; },
+  });
+  type Dir = { x: number; z: number };
+  const jumper = movements as unknown as { getMoveParkourForward(node: Vec3, dir: Dir, neighbors: unknown[]): void };
+  const parkour = jumper.getMoveParkourForward.bind(movements);
+  jumper.getMoveParkourForward = (node, dir, neighbors) => {
+    planned = isJumpOverMoat(node, dir);
+    parkour(node, dir, neighbors);
+    planned = null;
+  };
 
   // What the colony built is walked on, never dug or filled in by somebody passing by
   const areas = movements as unknown as Record<
     'exclusionAreasBreak' | 'exclusionAreasPlace', Array<(block: { position: Vec3 }) => number>
   >;
   areas.exclusionAreasBreak.push(block => (isBuiltGround(block.position) ? FORBIDDEN : 0));
-  areas.exclusionAreasPlace.push(block => (isKeptFree(block.position) ? FORBIDDEN : 0));
+  areas.exclusionAreasPlace.push(block => (isKeptFree(block.position) || isMoat(block.position) ? FORBIDDEN : 0));
 
   // 3. Melhore a lógica de Scaffold para não depender apenas do inventário atual
   if (scaffold) {

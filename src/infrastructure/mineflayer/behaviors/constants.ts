@@ -20,3 +20,7 @@ export const AERIAL_MOBS = new Set(['phantom', 'ghast', 'blaze', 'bat', 'bee', '
 
 /** Distance at which a creeper triggers flee behaviour. */
 export const CREEPER_FLEE_RADIUS = 7;
+
+/** They hurt from afar, so keeping a distance only helps them. */
+export const SHOOTERS = new Set(['skeleton', 'stray', 'bogged', 'pillager', 'witch']);
+export const SHOT_RANGE = 18;

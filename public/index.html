@@ -53,6 +53,20 @@
 
   <div id="bases"></div>
 
+  <section class="place">
+    <h2 id="place-title">Escolher o lugar da base</h2>
+    <form id="place" aria-labelledby="place-title">
+      <div class="field">
+        <label for="place-x">X</label>
+        <input id="place-x" type="number" step="1" required>
+        <label for="place-z">Z</label>
+        <input id="place-z" type="number" step="1" required>
+        <button type="submit">Fazer aqui</button>
+      </div>
+      <p id="place-result" role="status">Se a colônia já tem base, a próxima vai para esse lugar.</p>
+    </form>
+  </section>
+
   <details id="console">
     <summary>Comandos e registro</summary>
     <form id="command">

@@ -104,6 +104,11 @@ meter::-moz-meter-bar { background: var(--fill); }
 .hunt li button { grid-row: 1 / 3; grid-column: 2; }
 .hunt form { margin-top: 8px; }
 
+/* Place of the base */
+.place { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 14px; }
+.place .field { align-items: center; margin-top: 8px; }
+.place input { flex: 1; min-width: 0; }
+
 /* Commands */
 details { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 12px; }
 summary { cursor: pointer; padding: 4px 0; }

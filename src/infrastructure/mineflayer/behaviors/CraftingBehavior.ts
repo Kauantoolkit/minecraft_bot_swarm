@@ -1,6 +1,7 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import type { Block } from 'prismarine-block';
+import type { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { tableSpot } from '../../../domain/value-objects/BasePlan';
 import { MetaStore } from '../BotMeta';
@@ -12,6 +13,9 @@ import { placeNearby } from './placement';
 const CONFIRM_TIMEOUT_MS = 2_000;
 /** Close enough to walk to the table of the base instead of placing another. */
 const SHARED_TABLE_RANGE = 24;
+/** With no table at hand, the walk is still shorter than getting wood for another. */
+const FAR_TABLE_RANGE = 64;
+const LEFT_TABLE_RANGE = 24;
 
 type McData = { itemsByName: Record<string, { id: number } | undefined> };
 type Recipe = ReturnType<MineflayerBot['recipesFor']>[number];
@@ -21,13 +25,23 @@ type Recipe = ReturnType<MineflayerBot['recipesFor']>[number];
  * base, or places the one it carries and takes it back afterwards.
  */
 export class CraftingBehavior {
+  private readonly left = new WeakMap<MineflayerBot, Vec3>();
+
   /** Crafts until the bot has `count` more of `itemName`. Throws if ingredients are missing. */
   async craft(domainBot: Bot, itemName: string, count: number): Promise<void> {
     await this.craftAll(domainBot, [{ itemName, count }]);
   }
 
-  /** Crafts several items using the same table. */
-  async craftAll(domainBot: Bot, orders: Array<{ itemName: string; count: number }>): Promise<void> {
+  /** Whether crafting takes no planks for another table. */
+  hasTable(mfBot: MineflayerBot): boolean {
+    return this.countOf(mfBot, 'crafting_table') > 0 || this.leftTable(mfBot) !== null || this.sharedTable(mfBot) !== null;
+  }
+
+  /**
+   * Crafts several items using the same table. With `leavesTable` the one it
+   * placed stays there for the next time, instead of being placed all over again.
+   */
+  async craftAll(domainBot: Bot, orders: Array<{ itemName: string; count: number }>, leavesTable = false): Promise<void> {
     const mfBot = MetaStore.mfBot(domainBot);
     if (!mfBot) throw new Error('Bot not connected');
 
@@ -40,8 +54,11 @@ export class CraftingBehavior {
           await waitForPeace(mfBot);
           const inHand = this.recipeFor(mfBot, itemName, null);
           if (!inHand && !table) {
-            table = await this.goToSharedTable(mfBot);
-            isShared = table !== null;
+            table = await this.goToLeftTable(mfBot);
+            if (!table) {
+              table = await this.goToSharedTable(mfBot);
+              isShared = table !== null;
+            }
             table ??= await this.placeTable(mfBot);
           }
           const recipe = inHand ?? this.recipeFor(mfBot, itemName, table);
@@ -58,15 +75,46 @@ export class CraftingBehavior {
         }
       }
     } finally {
-      if (table && !isShared) await this.takeTableBack(mfBot, table);
+      if (table && !isShared) {
+        this.left.set(mfBot, table.position);
+        if (!leavesTable) await this.takeTableBack(mfBot, table);
+      }
     }
   }
 
+  /** Takes along the table it left, when what it was for cannot go on here. */
+  async pickUpTable(domainBot: Bot): Promise<void> {
+    const mfBot = MetaStore.mfBot(domainBot);
+    const table = mfBot && await this.goToLeftTable(mfBot);
+    if (table) await this.takeTableBack(mfBot, table);
+  }
+
+  /** The one this bot placed and did not take back, if it is still there and not far. */
+  private leftTable(mfBot: MineflayerBot): Vec3 | null {
+    const spot = this.left.get(mfBot);
+    if (!spot || spot.distanceTo(mfBot.entity.position) > LEFT_TABLE_RANGE) return null;
+    return mfBot.blockAt(spot)?.name === 'crafting_table' ? spot : null;
+  }
+
+  /** Whoever carries a table does not walk far to use the one of the base. */
+  private sharedTable(mfBot: MineflayerBot): Vec3 | null {
+    const range = this.countOf(mfBot, 'crafting_table') > 0 ? SHARED_TABLE_RANGE : FAR_TABLE_RANGE;
+    const site = siteNear(mfBot.entity.position, range);
+    const spot = site && tableSpot(site.center);
+    return spot && mfBot.blockAt(spot)?.name === 'crafting_table' ? spot : null;
+  }
+
+  private async goToLeftTable(mfBot: MineflayerBot): Promise<Block | null> {
+    const spot = this.leftTable(mfBot);
+    if (!spot) return null;
+    if (await goTo(mfBot, new goals.GoalNear(spot.x, spot.y, spot.z, 2))) return mfBot.blockAt(spot);
+    this.left.delete(mfBot); // no way back to it: the next try counts on another one
+    return null;
+  }
+
   private async goToSharedTable(mfBot: MineflayerBot): Promise<Block | null> {
-    const site = siteNear(mfBot.entity.position, SHARED_TABLE_RANGE);
-    if (!site) return null;
-    const spot = tableSpot(site.center);
-    if (mfBot.blockAt(spot)?.name !== 'crafting_table') return null;
+    const spot = this.sharedTable(mfBot);
+    if (!spot) return null;
     return await goTo(mfBot, new goals.GoalNear(spot.x, spot.y, spot.z, 2)) ? mfBot.blockAt(spot) : null;
   }
 

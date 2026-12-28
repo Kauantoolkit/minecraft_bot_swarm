@@ -1,5 +1,7 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
+import type { Block } from 'prismarine-block';
+import type { Vec3 } from 'vec3';
 import { createMovements } from '../physics/PhysicsPatch';
 
 /**
@@ -11,13 +13,29 @@ export interface BotRuntime {
   sheltered: boolean;
   /** Going up for air, which comes before anything else. */
   surfacing: boolean;
+  /** Climbing out of the moat, which comes before any fight. */
+  leavingMoat: boolean;
+  /** Down in the moat on purpose. */
+  workingInMoat: boolean;
+  /** In the middle of the jump in or out of a base. */
+  crossing: boolean;
   /** Fighting a player as part of a hunt: the hands are taken, no eating. */
   hunting: boolean;
   /** The player this bot is hunting, from the approach to the end. */
   prey?: string;
+  /** Set while the bot looks for a place to dig in, so that running away is running there. */
+  refuge?: {
+    /** Where to stand, or null when no place is safe yet. */
+    pick(): Vec3 | null;
+    /** On the spot, with time to dig in. */
+    isReached(): boolean;
+    /** There is no way to the one picked. */
+    skip(): void;
+  };
   cancelled: boolean;
   eatIfNeeded?: () => Promise<void>;
   replacePickaxe?: () => Promise<void>;
+  wearArmor?: () => Promise<void>;
 }
 
 const runtimes = new WeakMap<MineflayerBot, BotRuntime>();
@@ -25,7 +43,10 @@ const runtimes = new WeakMap<MineflayerBot, BotRuntime>();
 export function runtimeOf(mfBot: MineflayerBot): BotRuntime {
   let runtime = runtimes.get(mfBot);
   if (!runtime) {
-    runtime = { inCombat: false, sheltered: false, surfacing: false, hunting: false, cancelled: false };
+    runtime = {
+      inCombat: false, sheltered: false, surfacing: false, leavingMoat: false, workingInMoat: false,
+      crossing: false, hunting: false, cancelled: false,
+    };
     runtimes.set(mfBot, runtime);
   }
   return runtime;
@@ -39,18 +60,40 @@ export function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-/** Waits until nothing urgent (combat, lack of air) owns the bot. Throws if the task is cancelled meanwhile. */
+export function isTaken({ inCombat, surfacing, leavingMoat, crossing }: BotRuntime): boolean {
+  return inCombat || surfacing || leavingMoat || crossing;
+}
+
+/** Waits until nothing urgent (combat, lack of air, the moat) owns the bot. Throws if the task is cancelled meanwhile. */
 export async function waitForPeace(mfBot: MineflayerBot): Promise<void> {
   throwIfCancelled(mfBot);
-  while (runtimeOf(mfBot).inCombat || runtimeOf(mfBot).surfacing) {
+  while (isTaken(runtimeOf(mfBot))) {
     await sleep(200);
     throwIfCancelled(mfBot);
   }
   // Between two steps nothing else uses the hands, so a meal is not interrupted
   await runtimeOf(mfBot).eatIfNeeded?.();
   await runtimeOf(mfBot).replacePickaxe?.();
+  await runtimeOf(mfBot).wearArmor?.();
   await clearHead(mfBot);
   throwIfCancelled(mfBot);
+}
+
+/** Digs a block, and starts over after a fight that came in the middle of it. */
+export async function digInPeace(mfBot: MineflayerBot, block: Block): Promise<void> {
+  for (;;) {
+    await waitForPeace(mfBot);
+    const now = mfBot.blockAt(block.position);
+    if (now?.type !== block.type) return;
+    if (!mfBot.canDigBlock(now)) throw new Error(`Pushed away from ${block.name}`);
+    const tool = mfBot.pathfinder.bestHarvestTool(now);
+    if (tool) await mfBot.equip(tool, 'hand');
+    try {
+      return await mfBot.dig(now, true);
+    } catch (err) {
+      if (!isTaken(runtimeOf(mfBot))) throw err;
+    }
+  }
 }
 
 /**
@@ -71,13 +114,14 @@ async function clearHead(mfBot: MineflayerBot): Promise<void> {
   await mfBot.dig(head, true).catch(() => {});
 }
 
-type LegResult = 'reached' | 'noPath' | 'timeout' | 'combat' | 'cancelled';
+type LegResult = 'reached' | 'noPath' | 'timeout' | 'interrupted' | 'cancelled';
 
 /**
  * Walks to a goal. Returns false when there is no path or time runs out.
- * If combat interrupts the walk, it resumes afterwards with the time it had left.
+ * If combat interrupts the walk, it resumes afterwards with the time it had left,
+ * unless `resumes` is false: for places that are only good while nobody is there.
  */
-export async function goTo(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs = 30_000): Promise<boolean> {
+export async function goTo(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs = 30_000, resumes = true): Promise<boolean> {
   let remaining = timeoutMs;
   while (remaining > 0) {
     await waitForPeace(mfBot);
@@ -86,7 +130,11 @@ export async function goTo(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs = 3
     remaining -= Date.now() - startedAt;
 
     if (result === 'cancelled') throw new Error('cancelled');
-    if (result === 'combat') continue;
+    if (result === 'interrupted') {
+      if (resumes) continue;
+      await waitForPeace(mfBot);
+      return false;
+    }
     // setGoal(null) and not stop(): stop() is deferred and would kill the next goal
     mfBot.pathfinder.setGoal(null);
     return result === 'reached';
@@ -113,7 +161,7 @@ function walkLeg(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs: number): Pro
     const timer = setTimeout(() => finish('timeout'), timeoutMs);
     const poll = setInterval(() => {
       if (runtime.cancelled) finish('cancelled');
-      else if (runtime.inCombat || runtime.surfacing) finish('combat');
+      else if (isTaken(runtime)) finish('interrupted');
     }, 100);
 
     emitter.on('goal_reached', onReached);

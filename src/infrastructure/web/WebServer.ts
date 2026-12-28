@@ -175,6 +175,11 @@ export class WebServer {
     };
 
     switch (action) {
+      case 'choose_base': {
+        const { x, z } = body;
+        if (!Number.isInteger(x) || !Number.isInteger(z)) return this.json(res, 400, { error: 'x and z must be whole numbers' });
+        return this.json(res, 200, { ok: true, chosenFor: orchestrator.chooseBase({ x: x as number, z: z as number }) });
+      }
       case 'mark_target':
         if (!username || !PLAYER_NAME.test(username) || !orchestrator.addThreat(username)) {
           return this.json(res, 400, { error: 'username must be a player outside the swarm' });

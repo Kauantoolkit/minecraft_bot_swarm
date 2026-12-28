@@ -62,7 +62,9 @@ async function main(): Promise<void> {
   const orchestrator = new Orchestrator(adapter, repository, storage, {
     limit: config.swarm.maxBots,
     addBot: () => botManager.spawnMore(1),
+    firstBase: config.swarm.base,
   });
+  cmdListener.onBaseChosen = spot => orchestrator.chooseBase(spot);
   console.log('[Main] Orchestrator initialized with shared storage cache.');
 
   const webServer   = new WebServer(repository, controller, adapter, cmd => cmdListener.dispatch(cmd), config.web.port, orchestrator);

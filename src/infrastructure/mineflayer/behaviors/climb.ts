@@ -22,6 +22,24 @@ export function isUnderground(mfBot: MineflayerBot): boolean {
   return roof >= 3;
 }
 
+/**
+ * In a hole with no side to walk or jump to. The pathfinder does not dig under
+ * sand or gravel, so in the desert it never gets out of one.
+ */
+export function isInPit(mfBot: MineflayerBot): boolean {
+  const feet = mfBot.entity.position.floored();
+  const isOpen = (cell: Vec3) => !isSolid(mfBot.blockAt(cell));
+  if (mfBot.blockAt(feet)?.name === 'water') return false;
+  let walls = 0;
+  for (const side of SIDES) {
+    const next = feet.plus(side);
+    const [below, level, above, top] = [-1, 0, 1, 2].map(y => isOpen(next.offset(0, y, 0)));
+    if (above && ((level && !below) || (!level && top))) return false;
+    if (!above) walls++;
+  }
+  return walls >= 2; // and not on top of a pillar
+}
+
 /** On something the colony built, like the staircase of the mine, which already leads out. */
 export function isOnBuiltGround(mfBot: MineflayerBot): boolean {
   const feet = mfBot.entity.position.floored();
@@ -29,16 +47,17 @@ export function isOnBuiltGround(mfBot: MineflayerBot): boolean {
 }
 
 /**
- * Leaves a cave by digging a staircase up, towards a place. Looking for the
- * natural way out takes longer than this, when there is one.
+ * Leaves a cave or a hole by digging a staircase up, towards a place. Looking for
+ * the natural way out takes longer than this, when there is one.
  */
 export async function climbOut(mfBot: MineflayerBot, towards: Vec3): Promise<void> {
-  if (!isUnderground(mfBot) || isOnBuiltGround(mfBot)) return;
+  const isStuck = () => (isUnderground(mfBot) || isInPit(mfBot)) && !isOnBuiltGround(mfBot);
+  if (!isStuck()) return;
   console.log(`[Navigation] ${mfBot.username}: digging a way out from y=${Math.floor(mfBot.entity.position.y)}`);
 
   const deadline = Date.now() + CLIMB_MS;
   let side: Vec3 | null = null;
-  while (Date.now() < deadline && isUnderground(mfBot) && !isOnBuiltGround(mfBot)) {
+  while (Date.now() < deadline && isStuck()) {
     await waitForPeace(mfBot);
     const feet = mfBot.entity.position.floored();
     // The same way for as long as it works, or it would go up in circles
@@ -58,7 +77,9 @@ export async function climbOut(mfBot: MineflayerBot, towards: Vec3): Promise<voi
 async function stepUp(mfBot: MineflayerBot, feet: Vec3, side: Vec3): Promise<boolean> {
   const next = feet.plus(side).offset(0, 1, 0);
   const cells = [feet.offset(0, 2, 0), next.offset(0, 1, 0), next];
-  if (cells.some(cell => isBuiltGround(cell) || isDangerousToOpen(mfBot, cell))) return false;
+  // In a flooded hole every way out is next to water, which is already in
+  const isWet = [feet, feet.offset(0, 1, 0)].some(cell => mfBot.blockAt(cell)?.name === 'water');
+  if (cells.some(cell => isBuiltGround(cell) || isDangerousToOpen(mfBot, cell, isWet))) return false;
 
   for (const cell of cells) {
     // More than once, because gravel falls into the hole

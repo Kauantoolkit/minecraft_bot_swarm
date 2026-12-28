@@ -10,6 +10,7 @@ import { hasStoneGear } from '../../domain/value-objects/CarryPolicy';
 import { PlayerRelationshipStore, RelationshipData } from '../../domain/value-objects/PlayerRelationship';
 import { BotMeta, MetaStore } from './BotMeta';
 import { ts } from './utils';
+import { avertEyes } from './physics/gaze';
 import { installPhysicsPatches, createMovements, fixVelocityPackets } from './physics/PhysicsPatch';
 import { MovementBehavior } from './behaviors/MovementBehavior';
 import { CombatBehavior } from './behaviors/CombatBehavior';
@@ -27,10 +28,19 @@ import { CraftingBehavior } from './behaviors/CraftingBehavior';
 import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
 import { watchBreath } from './behaviors/BreathBehavior';
 import { TravelBehavior } from './behaviors/TravelBehavior';
+import { breakFree } from './behaviors/breakFree';
 import { ChaseBehavior } from './behaviors/ChaseBehavior';
+import { WaterBehavior } from './behaviors/WaterBehavior';
+import { FortBehavior } from './behaviors/FortBehavior';
+import { wearBestArmor } from './behaviors/armor';
+import { watchCrossings } from './behaviors/crossing';
+import { watchGates } from './behaviors/gates';
+import { watchMoat } from './behaviors/moat';
 import { runtimeOf } from './behaviors/navigation';
 import { Vec3 } from 'vec3';
 import type { IBotAdapter } from './IBotAdapter';
+
+const WAYS_TO_LAND = 6;
 
 export class MineflayerAdapter implements IBotAdapter {
   private readonly metaStore = new MetaStore();
@@ -47,12 +57,14 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly inventoryBehavior = new InventoryBehavior();
   private readonly miningBehavior    = new MiningBehavior();
   private readonly baseBehavior      = new BaseBehavior();
+  private readonly fortBehavior      = new FortBehavior();
   private readonly storageBehavior: StorageBehavior;
   private readonly craftingBehavior  = new CraftingBehavior();
   private readonly survivalBehavior  = new SurvivalBehavior(
     this.miningBehavior, this.craftingBehavior, this.inventoryBehavior,
   );
   private readonly travelBehavior    = new TravelBehavior();
+  private readonly waterBehavior     = new WaterBehavior(this.travelBehavior);
   private readonly chaseBehavior     = new ChaseBehavior();
   private readonly views             = new Map<string, BotView>();
 
@@ -88,6 +100,7 @@ export class MineflayerAdapter implements IBotAdapter {
       });
 
       fixVelocityPackets(mfBot);
+      avertEyes(mfBot);
       mfBot.loadPlugin(pathfinder);
       domainBot.attachHandle(mfBot);
 
@@ -117,6 +130,9 @@ export class MineflayerAdapter implements IBotAdapter {
         if (!resolved) {
           installPhysicsPatches(domainBot);
           watchBreath(mfBot);
+          watchGates(mfBot);
+          watchCrossings(mfBot);
+          watchMoat(mfBot);
           mfBot.on('path_update', () => {
             const meta = this.getMeta(domainBot);
             if (meta.activeMode === 'defending') meta.isInterrupted = true;
@@ -158,6 +174,7 @@ export class MineflayerAdapter implements IBotAdapter {
       };
       runtimeOf(mfBot).eatIfNeeded = eatIfNeeded;
       runtimeOf(mfBot).replacePickaxe = () => this.survivalBehavior.replacePickaxe(domainBot);
+      runtimeOf(mfBot).wearArmor = () => wearBestArmor(mfBot);
       mfBot.on('health', () => {
         // For when no task is running; tasks eat between their own steps
         const busy = runtimeOf(mfBot).inCombat || runtimeOf(mfBot).hunting || mfBot.targetDigBlock || mfBot.pathfinder.isMoving();
@@ -188,18 +205,25 @@ export class MineflayerAdapter implements IBotAdapter {
   }
 
   stop(domainBot: Bot): void {
+    this.stopDefend(domainBot);
+    this.stopWork(domainBot);
+  }
+
+  /** Lets go of whatever it was doing, except of defending itself: a fight goes on while tasks change. */
+  stopWork(domainBot: Bot): void {
     this.stopPvp(domainBot);
     this.stopGuard(domainBot);
-    this.stopDefend(domainBot);
     this.stopAvoid(domainBot);
     this.stopFarm(domainBot);
     this.stopExplore(domainBot);
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
     mfBot.physicsEnabled = true;
-    // Not stop(): it is deferred and would cancel the goal set right after this
-    mfBot.pathfinder.setGoal(null);
-    mfBot.clearControlStates();
+    if (!runtimeOf(mfBot).inCombat) {
+      // Not stop(): it is deferred and would cancel the goal set right after this
+      mfBot.pathfinder.setGoal(null);
+      mfBot.clearControlStates();
+    }
     domainBot.setState(BotState.CONNECTED);
     this.getMeta(domainBot).activeMode = 'idle';
   }
@@ -250,18 +274,85 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.miningBehavior.collect(domainBot, blockName, count, this.depositTo(chestPos));
   }
 
+  missingInRoof(domainBot: Bot, site: BaseSite): number {
+    return this.fortBehavior.missingInRoof(domainBot, site);
+  }
+
+  raiseRoof(domainBot: Bot, site: BaseSite): Promise<void> {
+    return this.fortBehavior.raiseRoof(domainBot, site);
+  }
+
+  missingInMoat(domainBot: Bot, site: BaseSite): { ladders: number; traps: number } {
+    return this.fortBehavior.missingInMoat(domainBot, site);
+  }
+
+  fitOutMoat(domainBot: Bot, site: BaseSite, trapdoor: string): Promise<void> {
+    return this.fortBehavior.fitOutMoat(domainBot, site, trapdoor);
+  }
+
+  floodMoat(domainBot: Bot, site: BaseSite): Promise<void> {
+    return this.waterBehavior.flood(domainBot, site);
+  }
+
+  harvestMoat(domainBot: Bot, site: BaseSite): Promise<void> {
+    return this.waterBehavior.harvest(domainBot, site);
+  }
+
+  keepWatch(domainBot: Bot, site: BaseSite): Promise<void> {
+    return this.fortBehavior.keepWatch(domainBot, site);
+  }
+
   digStairs(domainBot: Bot, site: BaseSite, lane: number, count: number): Promise<void> {
     return this.miningBehavior.digStairs(domainBot, site, lane, count);
   }
 
   // ── Building the base ─────────────────────────────────────────────────────
 
-  survey(domainBot: Bot, near: Vec3): Vec3 {
-    return this.baseBehavior.survey(domainBot, near);
+  /** A place for the base. With only water around it goes looking for land. */
+  async findSite(domainBot: Bot, near: Vec3, isExact: boolean): Promise<Vec3> {
+    let site = this.baseBehavior.survey(domainBot, near, isExact);
+    const start = Math.random() * Math.PI * 2;
+    for (let way = 0; way < WAYS_TO_LAND && !site; way++) {
+      const isLand = () => {
+        const { position } = MetaStore.mfBot(domainBot)!.entity;
+        site = this.baseBehavior.survey(domainBot, position.floored(), isExact);
+        return site !== null;
+      };
+      await this.travelBehavior.scout(domainBot, start + (way * Math.PI * 2) / WAYS_TO_LAND, isLand).catch((err: Error) => {
+        if (err.message === 'cancelled') throw err;
+      });
+    }
+    if (!site) throw new Error('No dry land for a base here');
+    return site;
+  }
+
+  seesWood(domainBot: Bot): boolean {
+    return this.survivalBehavior.seesWood(domainBot);
+  }
+
+  /** Ends next to the trees, because everybody else is going to be sent to where it stops. */
+  async scoutWood(domainBot: Bot, heading: number): Promise<boolean> {
+    const hasFound = await this.travelBehavior.scout(domainBot, heading, () => this.seesWood(domainBot));
+    if (hasFound) await this.survivalBehavior.walkToWood(domainBot, tree => this.travelBehavior.travelTo(domainBot, tree, 12));
+    return hasFound;
   }
 
   levelYard(domainBot: Bot, site: BaseSite, fromEnd: boolean): Promise<void> {
     return this.baseBehavior.levelYard(domainBot, site, fromEnd);
+  }
+
+  digMoat(domainBot: Bot, site: BaseSite, start: number): Promise<void> {
+    return this.fortBehavior.digMoat(domainBot, site, start);
+  }
+
+  raiseWall(domainBot: Bot, site: BaseSite, start: number): Promise<void> {
+    return this.fortBehavior.raiseWall(domainBot, site, start);
+  }
+
+  /** Puts on the best armor it carries. */
+  async wearArmor(domainBot: Bot): Promise<void> {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (mfBot) await wearBestArmor(mfBot);
   }
 
   placeAt(domainBot: Bot, itemName: string, spot: Vec3, center: Vec3): Promise<void> {
@@ -375,6 +466,12 @@ export class MineflayerAdapter implements IBotAdapter {
 
   shelterUntilDay(domainBot: Bot): Promise<void> {
     return this.survivalBehavior.shelterUntilDay(domainBot);
+  }
+
+  async breakFree(domainBot: Bot): Promise<void> {
+    const mfBot = MetaStore.mfBot(domainBot);
+    if (!mfBot?.entity) throw new Error('Bot not connected');
+    await breakFree(mfBot);
   }
 
   wander(domainBot: Bot, home: Vec3, radius: number): Promise<void> {

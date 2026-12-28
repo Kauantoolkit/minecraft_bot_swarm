@@ -11,6 +11,14 @@ function requireEnv(key: string, fallback?: string): string {
   return value;
 }
 
+/** `x,z`, or empty to let the bots choose. */
+function parseSpot(value: string): { x: number; z: number } | undefined {
+  if (!value.trim()) return undefined;
+  const match = /^\s*(-?\d+)\s*[, ]\s*(-?\d+)\s*$/.exec(value);
+  if (!match) throw new Error(`COLONY_BASE must be "x,z", like "120,-340", and not "${value}"`);
+  return { x: Number(match[1]), z: Number(match[2]) };
+}
+
 export const config = {
   server: {
     host: requireEnv('MC_HOST', 'localhost'),
@@ -22,6 +30,8 @@ export const config = {
     botCount: parseInt(requireEnv('BOT_COUNT', '10'), 10),
     // The colony grows on its own up to here; each bot takes some 180 MB of memory
     maxBots: parseInt(requireEnv('MAX_BOTS', '20'), 10),
+    // Where a new colony goes. One that already has a base stays where it is
+    base: parseSpot(requireEnv('COLONY_BASE', '')),
     usernamePrefix: requireEnv('BOT_USERNAME_PREFIX', 'SwarmBot'),
     spawnDelayMs: parseInt(requireEnv('BOT_SPAWN_DELAY_MS', '15'), 10),
   },

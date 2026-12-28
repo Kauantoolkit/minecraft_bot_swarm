@@ -16,6 +16,8 @@ export class CommandListener {
   private rl?: readline.Interface;
   // Dedup: multiple bots hear the same chat message simultaneously — only process once
   private lastChat = { input: '', time: 0 };
+  /** An order for the colony and not for the bots. Says what the place is going to be. */
+  onBaseChosen?: (spot: { x: number; z: number }) => string;
 
   constructor(
     private readonly controller: SwarmController,
@@ -442,6 +444,14 @@ export class CommandListener {
         this.botManager.spawnMore(count).then(() =>
           this.attachChatListeners(),
         );
+        break;
+      }
+
+      case 'base': {
+        const [x, z] = args.map(Number);
+        if (args.length !== 2 || !Number.isInteger(x) || !Number.isInteger(z)) { console.log('Usage: base <x> <z>'); break; }
+        const result = this.onBaseChosen?.({ x, z });
+        console.log(result === 'taken' ? `Too close to another base: (${x}, ${z})` : `The ${result} base goes at (${x}, ${z})`);
         break;
       }
 

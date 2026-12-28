@@ -1,5 +1,7 @@
 import { Vec3 } from 'vec3';
-import { BaseSite, mustNotBreak, mustNotPlace } from '../../domain/value-objects/BasePlan';
+import {
+  BaseSite, gateSpots, isAtEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, mustNotBreak, mustNotPlace, safeFooting,
+} from '../../domain/value-objects/BasePlan';
 
 /** The bases of the colony, the same for every bot of this thread. */
 let sites: BaseSite[] = [];
@@ -9,6 +11,50 @@ export function setSites(next: BaseSite[]): void { sites = next; }
 /** The base this position is in or close to, if any. */
 export function siteNear(pos: Vec3, range: number): BaseSite | null {
   return sites.find(site => site.center.xzDistanceTo(pos) <= range) ?? null;
+}
+
+/** Where the gates of the bases go, as long as they are this close. */
+export function gatesNear(pos: Vec3, range: number): Vec3[] {
+  return sites.flatMap(site => gateSpots(site.center)).filter(spot => spot.distanceTo(pos) <= range);
+}
+
+export function isGateSpot(pos: Vec3): boolean {
+  return sites.some(site => gateSpots(site.center).some(spot => spot.equals(pos)));
+}
+
+export function isJumpOverMoat(from: Vec3, dir: { x: number; z: number }): boolean {
+  return sites.some(site => isMoatJump(site.center, from, dir));
+}
+
+export function isNearEntrance(pos: Vec3): boolean {
+  return sites.some(site => isAtEntrance(site.center, pos));
+}
+
+/** The base whose moat this is part of, if any. */
+export function moatAround(pos: Vec3): BaseSite | null {
+  return sites.find(site => isInMoat(site, pos)) ?? null;
+}
+
+export function isMoat(pos: Vec3): boolean {
+  return moatAround(pos) !== null;
+}
+
+/** With the wall of a base between the two. */
+export function isBehindWallFrom(own: Vec3, other: Vec3): boolean {
+  return sites.some(site => isInsideWall(site.center, own) && !isInsideWall(site.center, other));
+}
+
+export function isNextToMoat(pos: Vec3): boolean {
+  return sites.some(site => isMoatEdge(site, pos));
+}
+
+/** A place to fight away from the moat, for somebody who is next to one. */
+export function footingFor(pos: Vec3): Vec3 | null {
+  for (const site of sites) {
+    const spot = safeFooting(site, pos);
+    if (spot) return spot;
+  }
+  return null;
 }
 
 export function isBuiltGround(pos: Vec3): boolean {

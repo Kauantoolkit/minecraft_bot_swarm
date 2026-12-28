@@ -1,6 +1,5 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { MINE_SIDES } from '../domain/value-objects/BasePlan';
 import type { SerializedSite, SerializedVec3 } from '../ipc/messages';
 
 /** What an outpost gathers. The main base has no trade: it does a bit of everything. */
@@ -24,7 +23,8 @@ export interface Base {
   deliveries?: number;
   /** Set once somebody chose the exact place. The center only moves before that. */
   isPlanned?: boolean;
-  mineSide?: number;
+  /** The operator picked the place, so it is not traded for a better one. */
+  isChosen?: boolean;
   /** Parts of the plan that are finished: yard, table, furnace, light. */
   built?: string[];
 }
@@ -32,8 +32,15 @@ export interface Base {
 interface SavedColony {
   bases: Base[];
   homes: Record<string, string>;
+  nextSpot?: Spot;
 }
 
+export interface Spot { x: number; z: number }
+/** What a place picked by the operator is going to be. */
+export type ChosenFor = 'first' | 'next' | 'taken';
+
+/** Two bases closer than this would dig into each other. */
+const BASE_CLEARANCE = 60;
 /** How many leave together, and how many must stay behind. */
 export const PARTY_SIZE = 3;
 export const MIN_BASE_SIZE = 3;
@@ -58,6 +65,8 @@ export function flatDistance(a: { x: number; z: number }, b: { x: number; z: num
 export class Colony {
   private bases: Base[] = [];
   private readonly homes = new Map<string, string>();
+  /** Where the operator wants the next base. */
+  private nextSpot?: Spot;
 
   constructor() {
     this.load();
@@ -68,15 +77,39 @@ export class Colony {
   /** The first base, which all the outposts are linked to. */
   main(): Base { return this.bases[0]; }
 
-  /** Makes sure there is a first base, where the bots are. */
-  settleFirst(position: SerializedVec3): void {
-    if (this.bases.length > 0 && this.bases.every(b => flatDistance(b.center, position) > SAME_WORLD_RANGE)) {
+  /** Makes sure there is a first base: where the operator said, or else where the bots are. */
+  settleFirst(position: SerializedVec3, spot = this.nextSpot): void {
+    const isOnTheWay = this.bases.some(b => b.isChosen && !b.isPlanned);
+    if (!isOnTheWay && this.bases.length > 0 && this.bases.every(b => flatDistance(b.center, position) > SAME_WORLD_RANGE)) {
       console.log('[Colony] Saved bases are nowhere near the bots — starting over');
       this.bases = [];
       this.homes.clear();
     }
     if (this.bases.length > 0) return;
-    this.bases.push({ label: 'base', center: position, reached: true, failures: 0, rejected: [] });
+    this.bases.push({ label: 'base', center: { ...position, ...spot }, reached: true, failures: 0, rejected: [], isChosen: !!spot });
+    this.nextSpot = undefined;
+    this.save();
+  }
+
+  /** The operator picked a place. What is already built does not move: then it is for the next base. */
+  choose(spot: Spot): ChosenFor {
+    const main = this.bases[0];
+    if (main && !main.isPlanned) {
+      main.center = { ...main.center, ...spot };
+      main.isChosen = true;
+      this.save();
+      return 'first';
+    }
+    if (this.bases.some(b => flatDistance(b.center, spot) < BASE_CLEARANCE)) return 'taken';
+    this.nextSpot = spot;
+    this.save();
+    return main ? 'next' : 'first';
+  }
+
+  /** Nothing is built yet, and there is a better place. */
+  relocate(base: Base, center: SerializedVec3): void {
+    if (base.isPlanned || base.isChosen) return;
+    base.center = center;
     this.save();
   }
 
@@ -106,11 +139,13 @@ export class Colony {
     const base: Base = {
       label: `outpost-${number}`,
       trade: this.scarcestTrade(),
-      center: this.chooseSpot(parent, []),
+      center: this.nextSpot ? { ...parent.center, ...this.nextSpot } : this.chooseSpot(parent, []),
+      isChosen: !!this.nextSpot,
       reached: false,
       failures: 0,
       rejected: [],
     };
+    this.nextSpot = undefined;
     this.bases.push(base);
     for (const id of memberIds) this.homes.set(id, base.label);
     this.save();
@@ -124,7 +159,7 @@ export class Colony {
 
   /** The base is wherever the first one of the group managed to arrive. */
   arrive(base: Base, position: SerializedVec3): void {
-    base.center = position;
+    base.center = base.isChosen ? { ...base.center, y: position.y } : position;
     base.reached = true;
     base.failures = 0;
     this.save();
@@ -143,14 +178,13 @@ export class Colony {
   plan(base: Base, center: SerializedVec3): void {
     base.center = center;
     base.isPlanned = true;
-    base.mineSide = 0;
     base.built = [];
     this.save();
   }
 
   /** The planned bases, for the bots to know what not to touch. */
   sites(): SerializedSite[] {
-    return this.bases.filter(b => b.isPlanned).map(b => ({ center: b.center, mineSide: b.mineSide ?? 0 }));
+    return this.bases.filter(b => b.isPlanned).map(b => ({ center: b.center }));
   }
 
   finish(base: Base, part: string): void {
@@ -161,11 +195,6 @@ export class Colony {
   /** Something that was there is gone, so it has to be made again. */
   lose(base: Base, part: string): void {
     base.built = base.built?.filter(p => p !== part);
-    this.save();
-  }
-
-  turnMine(base: Base): void {
-    base.mineSide = ((base.mineSide ?? 0) + 1) % MINE_SIDES;
     this.save();
   }
 
@@ -181,7 +210,7 @@ export class Colony {
 
   /** After a few failures the group gives up on that place. Returns true if it did. */
   reportFailure(base: Base): boolean {
-    if (++base.failures < MAX_FAILURES) return false;
+    if (base.isChosen || ++base.failures < MAX_FAILURES) return false;
     base.rejected.push(base.center);
     const settled = this.bases.filter(b => b !== base && b.reached);
     base.center = this.chooseSpot(this.nearestTo(base.center, settled) ?? base, base.rejected);
@@ -216,6 +245,7 @@ export class Colony {
       if (!fs.existsSync(PERSIST_FILE)) return;
       const saved = JSON.parse(fs.readFileSync(PERSIST_FILE, 'utf8')) as SavedColony;
       this.bases = saved.bases;
+      this.nextSpot = saved.nextSpot;
       // Files from before outposts had a trade
       for (const outpost of this.bases.slice(1)) outpost.trade ??= this.scarcestTrade();
       for (const [botId, label] of Object.entries(saved.homes)) this.homes.set(botId, label);
@@ -228,7 +258,7 @@ export class Colony {
 
   private save(): void {
     try {
-      const saved: SavedColony = { bases: this.bases, homes: Object.fromEntries(this.homes) };
+      const saved: SavedColony = { bases: this.bases, homes: Object.fromEntries(this.homes), nextSpot: this.nextSpot };
       fs.writeFileSync(PERSIST_FILE, JSON.stringify(saved, null, 2));
     } catch {
       console.warn('[Colony] Could not save colony.json');

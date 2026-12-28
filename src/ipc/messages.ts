@@ -59,8 +59,20 @@ export interface BotWorkerData {
 export type Cargo = 'food' | 'materials';
 /** Why a haul failed when the chest had none of the cargo. */
 export const NOTHING_TO_CARRY = 'Nothing to carry';
-/** Water, lava or the end of the staircase: the mine has to go another way. */
-export const MINE_BLOCKED = 'The mine cannot go on this way';
+/** Night, and no land in sight to dig a shelter in. */
+export const AT_SEA = 'Only water around here';
+/** Not a single tree in sight. */
+export const NO_TREES = 'No trees around here';
+/** This lane of the mine is dug all the way. */
+export const MINE_ENDED = 'This part of the mine is finished';
+
+/** The bot ran out of stone halfway; whoever comes next goes on from there. */
+export const WALL_UNFINISHED = 'The wall needs more stone';
+/** The same for the ladders and trapdoors of the moat. */
+export const MOAT_UNFINISHED = 'The moat needs more trapdoors';
+export const ROOF_UNFINISHED = 'The roof needs more slabs';
+/** The spring is gone or the channel has a hole. */
+export const WATER_LOST = 'The water of the moat is running out';
 
 /** Something to take from a chest before starting a job. */
 export interface Supply {
@@ -71,23 +83,32 @@ export interface Supply {
 
 export interface SerializedSite {
   center: SerializedVec3;
-  mineSide: number;
 }
 
 export type TaskDescriptor =
   | { id: string; type: 'idle';         params: { durationMs?: number } }
-  | { id: string; type: 'gear';         params: { /** What the base already has for it. */ supplies: Supply[] } }
+  | { id: string; type: 'gear';         params: { /** What the base already has for it. */ supplies: Supply[]; forest?: SerializedVec3 } }
+  | { id: string; type: 'scout';        params: { /** Which way to go looking for trees, in radians. */ heading: number } }
   | { id: string; type: 'hunt';         params: { count: number; grounds: SerializedVec3; /** Try the food stored here first. */ chestPos?: SerializedVec3 } }
   | { id: string; type: 'chase';        params: { target: string; /** Side of the target this bot takes, in radians. */ bearing: number } }
   | { id: string; type: 'shelter';      params: Record<string, never> }
-  | { id: string; type: 'wander';       params: { home: SerializedVec3; radius: number } }
+  | { id: string; type: 'break_free';   params: Record<string, never> }
+  | { id: string; type: 'wander';      params: { home: SerializedVec3; radius: number } }
   | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
   | { id: string; type: 'pack_chest';   params: { supplies: Supply[] } }
   | { id: string; type: 'mine';         params: { blockName: string; count: number; chestPos?: SerializedVec3 } }
-  | { id: string; type: 'dig_mine';     params: { site: SerializedSite; /** Which side of the staircase. */ lane: number; count: number } }
-  | { id: string; type: 'survey';       params: { near: SerializedVec3 } }
+  | { id: string; type: 'dig_mine';     params: { site: SerializedSite; /** Which side of the staircase. */ lane: number; count: number; /** Coal and wood for torches. */ supplies: Supply[] } }
+  | { id: string; type: 'raise_roof';   params: { site: SerializedSite; supplies: Supply[] } }
+  | { id: string; type: 'keep_watch';   params: { site: SerializedSite } } // at the gate of a base; 'guard' is the manual order
+  | { id: string; type: 'fit_moat';     params: { site: SerializedSite; trapdoor: string; /** Wood for ladders and trapdoors. */ supplies: Supply[] } }
+  | { id: string; type: 'flood_moat';   params: { site: SerializedSite; /** A bucket, stone and torches. */ supplies: Supply[] } }
+  | { id: string; type: 'harvest_moat'; params: { site: SerializedSite } }
+  | { id: string; type: 'survey';       params: { near: SerializedVec3; /** Right there, and not in the best place around. */ isExact: boolean } }
   | { id: string; type: 'level_yard';   params: { site: SerializedSite; /** Starts from the other end, to meet whoever began first. */ fromEnd: boolean } }
-  | { id: string; type: 'inspect';      params: { chestPos: SerializedVec3 } }
+  | { id: string; type: 'dig_moat';     params: { site: SerializedSite; /** Where to begin, from 0 to 1 of the way around. */ start: number } }
+  | { id: string; type: 'raise_wall';   params: { site: SerializedSite; start: number; supplies: Supply[] } }
+  | { id: string; type: 'outfit';       params: { /** Armor and sword, made one by one and kept. */ pieces: string[]; supplies: Supply[] } }
+  | { id: string; type: 'inspect';     params: { chestPos: SerializedVec3 } }
   | { id: string; type: 'make';         params: { itemName: string; count: number; supplies: Supply[]; /** Where the result goes, unless the bot keeps it. */ chestPos?: SerializedVec3 } }
   | { id: string; type: 'place';        params: { itemName: string; spots: SerializedVec3[]; center: SerializedVec3; supplies: Supply[]; /** For chests: what to register them under. */ storageLabel?: string } }
   | { id: string; type: 'smelt';        params: { furnace: SerializedVec3; input: Supply[]; fuel: Supply[]; chestPos: SerializedVec3 } }

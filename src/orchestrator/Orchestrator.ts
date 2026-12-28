@@ -5,18 +5,21 @@ import { GlobalState, BotRecord, createGlobalState, applySnapshot } from './Glob
 import { GoalKey, goalsOf } from './goals';
 import { taskForGoal } from './goalTasks';
 import { CHEST_SLOTS, Stock } from './Stock';
-import { MINE_LANES, MINE_SIDES } from '../domain/value-objects/BasePlan';
+import { GALLERIES, isAtBottom, isInsideWall, MINE_LANES } from '../domain/value-objects/BasePlan';
 import {
-  Base, Colony, DELIVERIES_PER_BOT, DELIVERIES_PER_LOAD, flatDistance, HOME_RANGE, MIN_BASE_SIZE, PARTY_SIZE, Trade,
+  Base, ChosenFor, Colony, DELIVERIES_PER_BOT, DELIVERIES_PER_LOAD, flatDistance, HOME_RANGE, MIN_BASE_SIZE, PARTY_SIZE, Spot, Trade,
 } from './Colony';
 import { Manhunt } from './Manhunt';
+import { ProgressWatch } from './ProgressWatch';
 import { TerrainMap } from './TerrainMap';
 import { assignOutpostRoles } from './RoleSystem';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
-import { countFood, countWhere, FOOD_RESERVE, hasStoneGear, isEdible, isLog, surplusOf } from '../domain/value-objects/CarryPolicy';
+import {
+  countFood, countWhere, FOOD_RESERVE, hasStoneGear, ingotsFor, isEdible, isLog, missingFromSet, surplusOf,
+} from '../domain/value-objects/CarryPolicy';
 import { isNight } from '../domain/value-objects/DayCycle';
-import { MINE_BLOCKED, NOTHING_TO_CARRY } from '../ipc/messages';
+import { AT_SEA, MINE_ENDED, MOAT_UNFINISHED, NO_TREES, NOTHING_TO_CARRY, ROOF_UNFINISHED, WALL_UNFINISHED, WATER_LOST } from '../ipc/messages';
 import type { BotSnapshot, ItemSummary, SerializedSite, SerializedVec3, Supply, TaskDescriptor, TerrainCell } from '../ipc/messages';
 
 const TICK_MS    = 2_000;  // how often the Orchestrator wakes up
@@ -35,6 +38,41 @@ const LOST_ITEMS_MS = 240_000; // they vanish after 5 minutes, and somebody has 
 const RECOVER_RANGE = 80;
 const RECOVER_DEPTH = 20; // the bottom of a cave takes longer to reach than the items last
 const VALUABLES = new Set(['raw_iron', 'iron_ingot', 'coal']);
+/** How many bots the iron for armor goes to at a time: the size of a hunting pack. */
+const ARMED_FIRST = 4;
+const FAR_WOOD = 64; // logs worth a walk to another biome
+/** Errors that mean the trees around are gone, or never were there. */
+const NO_WOOD = [NO_TREES, 'No wood nearby', 'Could not get enough wood'];
+const SCOUT_TURN = Math.PI * 0.4;
+const HUNT_STEP = 80;
+const MAX_HUNT_DISTANCE = 480;
+const STONE_TRIP = 48;
+/** The first ones: tools for whoever dug it, and as much again for the base. */
+const FIRST_STONE_TRIP = 24;
+/** For the pickaxe, the axe and the sword. */
+const STONE_FOR_TOOLS = 8;
+const TORCHES_LEFT = 4; // with fewer, it takes more before going down
+const PLUGS = 16; // earth or stone, for the caves the mine runs into
+const TORCHES_DOWN = 12; // enough for the staircase
+const TORCH_COAL = 3; // to make them when there are none in the chests
+const ORE_TRIP = 128; // it is a long way down, so it stays as long as the bag allows
+/** Closer than this, there is time to get home at dusk. */
+const HOME_BEFORE_DARK = 48;
+const HOME_BY_STAIRS = 100;
+/** Deeper than any valley around the base. */
+const DEEP = 12;
+const HOME_RADIUS = 4;
+/** Below the base by this much, a bot in the mine is in its tunnel and not on the way up. */
+const MINE_DEPTH = 4;
+/** Free slots a chest needs to take most loads whole. */
+const ROOM_FOR_A_LOAD = 6;
+/** A while before dusk, or the trips to the mine would leave the gate with nobody. */
+const WATCH_FROM = 10_500;
+const WATCH_HEALTH = 12;
+/** What goes on at night in a base with a wall. */
+const INDOOR_TASKS = new Set<TaskDescriptor['type']>([
+  'idle', 'keep_watch', 'harvest_moat', 'dig_mine', 'deposit', 'inspect', 'make', 'outfit', 'place', 'raise_roof', 'raise_wall', 'smelt', 'travel',
+]);
 /** What each placed item means for the base. */
 const PARTS: Record<string, string> = { crafting_table: 'table', furnace: 'furnace', torch: 'light' };
 
@@ -42,6 +80,8 @@ const PARTS: Record<string, string> = { crafting_table: 'table', furnace: 'furna
 export interface Growth {
   limit: number;
   addBot(): Promise<void>;
+  /** Where the operator wants a new colony. */
+  firstBase?: Spot;
 }
 
 /**
@@ -66,6 +106,9 @@ export class Orchestrator {
   /** Bots whose autonomous assignment is suspended (manual override active). */
   private readonly paused = new Map<string, ReturnType<typeof setTimeout> | null>();
 
+  /** Bots paused only because their connection dropped. */
+  private readonly offline = new Set<string>();
+
   readonly terrain = new TerrainMap();
   private readonly colony = new Colony();
   private readonly intel = new SwarmIntel();
@@ -74,6 +117,14 @@ export class Orchestrator {
   /** Where somebody of each base last hunted with success. */
   private readonly huntingGrounds = new Map<string, SerializedVec3>();
   private readonly forests = new Map<string, SerializedVec3>();
+  /** How many hunts in a row came back with nothing: the next one goes further. */
+  private readonly emptyHunts = new Map<string, number>();
+  /** Bases where somebody looked for a tree and there was none. */
+  private readonly woodless = new Set<string>();
+  /** Bots that night fell on with no land in sight. */
+  private readonly adrift = new Set<string>();
+  /** The way each bot is going to look for one. */
+  private readonly scoutHeadings = new Map<string, number>();
   /** Who lived in each base when its roles were handed out. */
   private readonly staffing = new Map<string, string>();
   /** Bots making the chest their group will take to the next base. */
@@ -85,10 +136,13 @@ export class Orchestrator {
   private readonly activeTasks = new Map<string, TaskDescriptor>();
   /** The goal of the base each bot is working on. */
   private readonly goalOf = new Map<string, GoalKey>();
+  private readonly lastGoalOf = new Map<string, GoalKey>();
+  private readonly progress = new ProgressWatch();
   private readonly stock = new Stock();
   private readonly fullChests = new Set<string>();
-  /** How many times in a row the mine of each base had to turn. */
-  private readonly blockedSides = new Map<string, number>();
+  private wasDark = false;
+  /** Tunnels of the mine of each base that are finished. */
+  private readonly endedLanes = new Map<string, Set<number>>();
   /** When to try again a chest somebody could not get to. It still belongs to the base. */
   private readonly retryChestAt = new Map<string, number>();
   /** Where bots died and left what they carried. */
@@ -103,6 +157,8 @@ export class Orchestrator {
     private autonomousMode = true,
   ) {
     adapter.on('state_update', (botId: string, snap: BotSnapshot) => {
+      // Back already: standing around for the rest of the pause is how it dies again
+      if (snap.connected && snap.position && this.offline.delete(botId)) this.resumeBot(botId);
       const rec = this.state.bots.get(botId);
       if (rec) {
         applySnapshot(rec, snap);
@@ -120,12 +176,16 @@ export class Orchestrator {
     adapter.on('task_complete', (botId: string, _taskId: string) => {
       const rec = this.state.bots.get(botId);
       if (rec) { rec.taskStatus = 'idle'; rec.failCount = 0; }
+      this.adrift.delete(botId);
       this.reviewHunt(botId, true);
       this.reviewArrival(botId);
       const task = this.activeTasks.get(botId);
       if (rec && task) this.reviewBuilding(this.baseOf(rec), task);
-      if (rec?.position && task?.type === 'collect_wood') {
-        this.forests.set(this.baseOf(rec).label, this.toBlockPos(rec.position));
+      if (rec?.position && task?.type === 'dig_mine' && isAtBottom(this.baseOf(rec).center, rec.position)) {
+        this.colony.finish(this.baseOf(rec), 'mine');
+      }
+      if (rec?.position && (task?.type === 'collect_wood' || task?.type === 'scout')) {
+        this.reviewForest(this.baseOf(rec), this.toBlockPos(rec.position));
       }
       const chest = this.deliveredTo(task);
       if (chest) {
@@ -149,17 +209,33 @@ export class Orchestrator {
         this.reviewLoad(rec, task.params.pickup);
         return; // goes back to gathering
       }
-      if (rec && error === MINE_BLOCKED) {
-        this.colony.turnMine(this.baseOf(rec));
-        this.blockedSides.set(rec.base!, (this.blockedSides.get(rec.base!) ?? 0) + 1);
-        console.log(`[Orchestrator] the mine of ${rec.base} goes another way`);
+      if ([WALL_UNFINISHED, MOAT_UNFINISHED, ROOF_UNFINISHED].includes(error)) return; // it did its part
+      this.adrift.delete(botId);
+      const cannotHide = error === 'Could not dig a shelter' && !!rec && this.isAwayFrom(this.baseOf(rec), rec);
+      if (error === AT_SEA || cannotHide) {
+        this.adrift.add(botId);
+        return;
       }
+      if (rec && NO_WOOD.includes(error)) {
+        this.reportNoWood(this.baseOf(rec));
+      }
+      if (task?.type === 'scout' && error !== NO_TREES) {
+        // Water or a cliff in front, so it tries another way
+        this.scoutHeadings.set(botId, this.scoutHeadingOf(botId) + SCOUT_TURN);
+      }
+      if (task?.type === 'scout' || error === NO_TREES) return; // the search goes on
+      if (rec && error === MINE_ENDED && task?.type === 'dig_mine') {
+        const ended = this.endedLanes.get(rec.base!) ?? new Set<number>();
+        this.endedLanes.set(rec.base!, ended.add(task.params.lane));
+        return; // the rest of the mine is fine
+      }
+      if (rec && error === WATER_LOST) this.colony.lose(this.baseOf(rec), 'water');
       if (rec && error === 'The furnace is gone') this.colony.lose(this.baseOf(rec), 'furnace');
       if (rec) rec.failCount++;
-      this.reviewChest(error);
+      // From a treetop nothing can be reached, and that says nothing about the chest
+      if (!this.progress.isStuck(botId)) this.reviewChest(error);
       this.reviewFounding(botId);
       if (error === 'No animals nearby') this.reviewHunt(botId, false);
-      if (rec && error === 'No wood nearby') this.forests.delete(this.baseOf(rec).label);
     });
 
     adapter.on('player_spotted', (botId: string, target: string, position: SerializedVec3) => {
@@ -197,6 +273,7 @@ export class Orchestrator {
       console.warn(`[Orchestrator] ${botId} disconnected (${reason}) — suspending assignment`);
       const rec = this.state.bots.get(botId);
       if (rec) { rec.taskStatus = 'idle'; rec.failCount = 0; }
+      this.offline.add(botId);
       this.pauseBot(botId, 60_000); // hold off for up to 60 s while reconnecting
     });
   }
@@ -330,6 +407,7 @@ export class Orchestrator {
     if (onlineBots.length === 0) return;
     if (!this.housePopulation()) return;
     for (const base of this.colony.list()) this.assignBaseRoles(base);
+    this.reviewWalls();
     this.reviewExpansion();
     this.reviewGrowth();
     // Every time, because a worker that restarted no longer knows it
@@ -346,14 +424,16 @@ export class Orchestrator {
       if (!rec?.base) continue;
       const current = this.activeTasks.get(bot.id)?.type;
       // Whatever a bot is doing at dusk, shelter comes first
-      const lateForShelter = isNight(rec.timeOfDay) && current !== 'shelter';
+      const lateForShelter = isNight(rec.timeOfDay) && current !== 'shelter' && !this.isSafeAtNight(rec) && !this.adrift.has(bot.id);
       if (this.paused.has(bot.id)) {
         // An order like digging can go on in the morning; one that lasts until `stop` cannot wait
         const isHeld = this.paused.get(bot.id) === null;
         if (lateForShelter && !isHeld && rec.taskStatus === 'running') this.adapter.cancelTask(bot.id);
         continue;
       }
+      this.progress.observe(rec, this.activeTasks.get(bot.id));
       if (rec.taskStatus === 'running') {
+        if (current !== 'break_free' && this.progress.isStuck(bot.id)) this.adapter.cancelTask(bot.id);
         const joinedOrLeftHunt = !isNight(rec.timeOfDay) && (current === 'chase') !== !!this.manhunt.assignmentOf(bot.id);
         if (lateForShelter || joinedOrLeftHunt) this.adapter.cancelTask(bot.id);
         continue;
@@ -363,6 +443,8 @@ export class Orchestrator {
       rec.taskStatus = 'running';
       rec.lastTaskAt = Date.now();
       this.activeTasks.set(bot.id, task);
+      if (task.type === 'break_free') this.progress.forget(bot.id);
+      else this.progress.countTask(bot.id);
       console.log(`[Orchestrator] ${bot.username} → ${task.type}`);
       this.adapter.assignTask(bot.id, task);
     }
@@ -380,7 +462,7 @@ export class Orchestrator {
     const position = records.find(r => r.position)?.position;
     if (!position) return false;
     if (this.colony.list().length === 0 || records.every(r => !r.base)) {
-      this.colony.settleFirst(this.toBlockPos(position));
+      this.colony.settleFirst(this.toBlockPos(position), this.growth.firstBase);
     }
     for (const rec of records) {
       if (rec.base || !rec.position) continue;
@@ -468,6 +550,62 @@ export class Orchestrator {
       .finally(() => setTimeout(() => { this.awaited = null; }, 10_000));
   }
 
+  // ── Nights behind the wall ────────────────────────────────────────────────
+
+  private hasWall(base: Base): boolean { return !!base.built?.includes('gate'); }
+
+  /** What it is doing keeps it behind the wall or in the mine. */
+  private isSafeAtNight(rec: BotRecord): boolean {
+    const task = this.activeTasks.get(rec.botId);
+    if (!task || !this.hasWall(this.baseOf(rec))) return false;
+    return INDOOR_TASKS.has(task.type) || (task.type === 'hunt' && !!task.params.chestPos);
+  }
+
+  /** Each morning somebody checks the wall and the moat, which a creeper may have opened or filled in. */
+  private reviewWalls(): void {
+    const hour = Array.from(this.state.bots.values()).find(rec => rec.connected)?.timeOfDay ?? 0;
+    const isDark = isNight(hour);
+    if (this.wasDark && !isDark) {
+      for (const base of this.colony.list()) {
+        if (!this.hasWall(base)) continue;
+        // Not the moat: it is dug from where the wall is now, and looked after from outside with the traps
+        for (const part of ['wall', 'roof', 'traps', 'harvest']) this.colony.lose(base, part);
+      }
+    }
+    this.wasDark = isDark;
+  }
+
+  /** Work for the night at home, or null when the bot has to dig a shelter where it is. */
+  private nightTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
+    if (!this.hasWall(base) || !rec.position || rec.failCount >= MAX_FAILS) return null;
+    const isInMine = this.activeTasks.get(rec.botId)?.type === 'dig_mine' && rec.position.y < base.center.y - MINE_DEPTH;
+    if (!isInMine && !isInsideWall(base.center, rec.position)) {
+      // From the bottom of the mine the way home is the staircase, dark outside or not
+      const isDeep = rec.position.y < base.center.y - DEEP;
+      if (flatDistance(rec.position, base.center) > (isDeep ? HOME_BY_STAIRS : HOME_BEFORE_DARK)) return null;
+      return { id, type: 'travel', params: { destination: base.center, radius: HOME_RADIUS } };
+    }
+
+    const chests = this.reachableChestsOf(base);
+    const chestPos = this.resolveChest(rec, base);
+    if (chestPos && this.hasMuchToDeposit(rec)) return { id, type: 'deposit', params: { chestPos } };
+    if (countFood(rec.inventory) < MIN_FOOD && rec.food < PECKISH) {
+      const [stored] = this.stock.find(chests, isEdible, FOOD_RESERVE);
+      if (stored) return this.huntTask(id, base, stored.chestPos);
+    }
+    const watch = this.watchTask(rec, id, base);
+    if (watch) return watch;
+    const work = hasStoneGear(rec.inventory) ? this.nextGoalTask(rec, id, base, true) : null;
+    return work ?? { id, type: 'idle', params: {} };
+  }
+
+  /** One bot at the gate from before dusk to dawn, dressed in iron because skeletons shoot from outside. */
+  private watchTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
+    if ((rec.timeOfDay ?? 0) < WATCH_FROM || !this.hasWall(base) || missingFromSet(rec.inventory).length > 0) return null;
+    if (rec.health < WATCH_HEALTH || this.busyAt(rec, base, (_, task) => task.type === 'keep_watch').length > 0) return null;
+    return { id, type: 'keep_watch', params: { site: this.siteOf(base) } };
+  }
+
   /**
    * In the morning, a main base with people to spare sends a group to found
    * another outpost. Each one makes it wait to be bigger before the next.
@@ -481,8 +619,9 @@ export class Orchestrator {
     const outposts = inhabited.filter(base => base !== main).length;
     const members = this.membersOf(main).filter(rec => rec.connected);
     if (members.length < MIN_BASE_SIZE + PARTY_SIZE + outposts || !this.hasPlenty(main)) return;
-    // Iron comes before the next outpost, or there would be nobody left to dig for it
-    if (!members.some(rec => countWhere(rec.inventory, name => name === 'iron_pickaxe') > 0)) return;
+    // The wall and the iron come before the next outpost, or there would be nobody left to dig for them
+    const hasIron = members.some(rec => countWhere(rec.inventory, name => name === 'iron_pickaxe') > 0);
+    if (!this.hasWall(main) || !hasIron) return;
 
     const ready = members.filter(rec => this.isReadyToLeave(rec, main));
     if (ready.length < PARTY_SIZE) return;
@@ -601,8 +740,10 @@ export class Orchestrator {
   /** The nearest chest of a base that still has room. */
   private resolveChest(rec: BotRecord, base = this.baseOf(rec)): SerializedVec3 | null {
     const from = rec.position ?? { x: 0, y: 64, z: 0 };
-    return this.reachableChestsOf(base)
-      .filter(pos => !this.fullChests.has(this.positionKey(pos)))
+    const open = this.reachableChestsOf(base).filter(pos => !this.fullChests.has(this.positionKey(pos)));
+    // One with a slot or two fills up halfway through, and the bot goes from chest to chest
+    const roomy = open.filter(pos => !this.stock.hasSeen(pos) || this.stock.freeSlots([pos]) >= ROOM_FOR_A_LOAD);
+    return (roomy.length > 0 ? roomy : open)
       .sort((a, b) => flatDistance(a, from) - flatDistance(b, from))[0] ?? null;
   }
 
@@ -625,9 +766,15 @@ export class Orchestrator {
 
   /** Marks what a finished task added to the base. */
   private reviewBuilding(base: Base, task: TaskDescriptor): void {
-    if (task.type === 'dig_mine') this.blockedSides.delete(base.label);
     if (task.type === 'level_yard') this.colony.finish(base, 'yard');
+    if (task.type === 'dig_moat') this.colony.finish(base, 'moat');
+    if (task.type === 'raise_wall') this.colony.finish(base, 'wall');
+    if (task.type === 'raise_roof') this.colony.finish(base, 'roof');
+    if (task.type === 'fit_moat') this.colony.finish(base, 'traps');
+    if (task.type === 'flood_moat') this.colony.finish(base, 'water');
+    if (task.type === 'harvest_moat') this.colony.finish(base, 'harvest');
     if (task.type !== 'place') return;
+    if (task.params.itemName.endsWith('_fence_gate')) this.colony.finish(base, 'gate');
     const part = PARTS[task.params.itemName];
     if (part) this.colony.finish(base, part);
   }
@@ -679,13 +826,25 @@ export class Orchestrator {
     const home = base.center;
     this.goalOf.delete(rec.botId);
 
-    if (isNight(rec.timeOfDay)) return { id, type: 'shelter', params: {} };
+    if (this.adrift.has(rec.botId)) {
+      // With nowhere to hide, swimming on is safer than waiting for the drowned
+      if (this.woodless.has(base.label)) return { id, type: 'scout', params: { heading: this.scoutHeadingOf(rec.botId) } };
+      return { id, type: 'travel', params: { destination: home, radius: ARRIVAL_RADIUS } };
+    }
+    if (isNight(rec.timeOfDay)) return this.nightTask(rec, id, base) ?? { id, type: 'shelter', params: {} };
     const hunt = this.manhunt.assignmentOf(rec.botId);
     if (hunt) return { id, type: 'chase', params: hunt };
+    if (this.progress.isStuck(rec.botId)) {
+      const { x, y, z } = this.toBlockPos(rec.position!);
+      console.warn(`[Orchestrator] ${rec.username} is getting nowhere at (${x}, ${y}, ${z}), last at ${this.activeTasks.get(rec.botId)?.type}`);
+      return { id, type: 'break_free', params: {} };
+    }
+    const scouting = this.scoutTask(rec, id, base);
+    if (scouting) return scouting;
     // The place comes first, so nobody digs where the base will be
     const isSurveyed = base.isPlanned || this.busyAt(rec, base, (_, task) => task.type === 'survey').length > 0;
     if (!isSurveyed && !this.isAwayFrom(base, rec) && rec.failCount < MAX_FAILS) {
-      return { id, type: 'survey', params: { near: home } };
+      return { id, type: 'survey', params: { near: home, isExact: !!base.isChosen } };
     }
     if (rec.failCount >= MAX_FAILS) {
       // Whatever it is trying does not work here: go somewhere else and try again
@@ -699,8 +858,15 @@ export class Orchestrator {
       const around = away && rec.position ? this.toBlockPos(rec.position) : home;
       return { id, type: 'wander', params: { home: around, radius: 48 } };
     }
-    if (!hasStoneGear(rec.inventory)) {
-      return { id, type: 'gear', params: { supplies: [...this.spare(base, isLog, 3), ...this.spare(base, n => n === 'cobblestone', 8)] } };
+    // A wooden pickaxe is enough to start on the base; the rest waits for the first stone out of its mine
+    const isStone = (name: string) => name === 'cobblestone';
+    const stoneShort = Math.max(0, STONE_FOR_TOOLS - countWhere(rec.inventory, isStone));
+    const hasPickaxe = countWhere(rec.inventory, name => name.endsWith('_pickaxe')) > 0;
+    const storedStone = this.spare(base, isStone, stoneShort);
+    const canUpgrade = storedStone.reduce((sum, { count }) => sum + count, 0) === stoneShort;
+    if (!hasPickaxe || (canUpgrade && !hasStoneGear(rec.inventory))) {
+      const supplies = [...this.spare(base, isLog, 3), ...storedStone];
+      return { id, type: 'gear', params: { supplies, forest: this.forests.get(base.label) } };
     }
     const recovery = this.recoverTask(rec, id);
     if (recovery) return recovery;
@@ -734,7 +900,7 @@ export class Orchestrator {
 
   /** Whoever finds animals hunts for the others too; the extra goes to the chest. */
   private huntTask(id: string, base: Base, larder?: SerializedVec3): TaskDescriptor {
-    const grounds = this.huntingGrounds.get(base.label) ?? base.center;
+    const grounds = this.huntingGrounds.get(base.label) ?? this.unknownGrounds(base);
     return {
       id,
       type: 'hunt',
@@ -742,34 +908,123 @@ export class Orchestrator {
     };
   }
 
+  /** Around the base first, and further out in any direction for each time there was nothing. */
+  private unknownGrounds(base: Base): SerializedVec3 {
+    const distance = Math.min((this.emptyHunts.get(base.label) ?? 0) * HUNT_STEP, MAX_HUNT_DISTANCE);
+    const angle = Math.random() * Math.PI * 2;
+    const { x, y, z } = base.center;
+    return this.toBlockPos({ x: x + Math.cos(angle) * distance, y, z: z + Math.sin(angle) * distance });
+  }
+
   /** Keeps track of where the animals are, so everybody goes there. */
   private reviewHunt(botId: string, succeeded: boolean): void {
     const rec = this.state.bots.get(botId);
     if (this.activeTasks.get(botId)?.type !== 'hunt' || !rec?.position || !rec.base) return;
+    this.emptyHunts.set(rec.base, succeeded ? 0 : (this.emptyHunts.get(rec.base) ?? 0) + 1);
     if (succeeded) this.huntingGrounds.set(rec.base, this.toBlockPos(rec.position));
     else this.huntingGrounds.delete(rec.base);
   }
 
-  private siteOf(base: Base): SerializedSite {
-    return { center: base.center, mineSide: base.mineSide ?? 0 };
+  // ── Wood when there is none around ────────────────────────────────────────
+
+  private scoutHeadingOf(botId: string): number {
+    const known = this.scoutHeadings.get(botId);
+    if (known !== undefined) return known;
+    const heading = ((this.scoutHeadings.size * Math.PI * 2) / Math.max(1, this.state.bots.size)) % (Math.PI * 2);
+    this.scoutHeadings.set(botId, heading);
+    return heading;
   }
 
-  /** The mine has room for one bot on each side of the staircase. */
-  private mineTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
-    // Water on every side: takes the stone from somewhere else
-    if ((this.blockedSides.get(base.label) ?? 0) >= MINE_SIDES) return { id, type: 'mine', params: { blockName: 'stone', count: 16 } };
+  /**
+   * With no trees in sight there is no colony: everybody without tools goes a
+   * different way until one of them finds some. Later on, only whoever went for wood.
+   */
+  private scoutTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
+    if (!this.woodless.has(base.label)) return null;
+    const isNeeded = (!base.isPlanned && !base.isChosen) || !hasStoneGear(rec.inventory) || this.scoutHeadings.has(rec.botId);
+    if (!isNeeded) return null;
+    if (rec.position && rec.food < PECKISH && countFood(rec.inventory) === 0 && this.activeTasks.get(rec.botId)?.type !== 'hunt') {
+      return { id, type: 'hunt', params: { count: FOOD_RESERVE, grounds: this.toBlockPos(rec.position) } };
+    }
+    return { id, type: 'scout', params: { heading: this.scoutHeadingOf(rec.botId) } };
+  }
+
+  /** Whoever is still walking around here for a first log stops, and goes far like the others. */
+  private reportNoWood(base: Base): void {
+    this.forests.delete(base.label);
+    if (this.woodless.has(base.label)) return;
+    this.woodless.add(base.label);
+    for (const rec of this.state.bots.values()) {
+      if (rec.base !== base.label || rec.taskStatus !== 'running') continue;
+      const isWithoutLogs = countWhere(rec.inventory, isLog) === 0;
+      if (this.activeTasks.get(rec.botId)?.type === 'gear' && isWithoutLogs) this.adapter.cancelTask(rec.botId);
+    }
+  }
+
+  /** Somebody found trees: a colony that has nothing yet settles there, and the others stop looking. */
+  private reviewForest(base: Base, at: SerializedVec3): void {
+    this.forests.set(base.label, at);
+    if (!this.woodless.delete(base.label)) return;
+    console.log(`[Orchestrator] trees for ${base.label} at (${at.x}, ${at.z})`);
+    this.colony.relocate(base, at);
+    for (const rec of this.state.bots.values()) {
+      if (rec.base !== base.label) continue;
+      this.scoutHeadings.delete(rec.botId);
+      if (this.activeTasks.get(rec.botId)?.type === 'scout' && rec.taskStatus === 'running') this.adapter.cancelTask(rec.botId);
+    }
+  }
+
+  /** The operator picked a place for the colony. */
+  chooseBase(spot: Spot): ChosenFor {
+    const chosenFor = this.colony.choose(spot);
+    console.log(`[Orchestrator] the operator picked (${spot.x}, ${spot.z}): ${chosenFor}`);
+    if (chosenFor === 'first' && this.colony.main()) {
+      for (const rec of this.state.bots.values()) if (rec.taskStatus === 'running') this.adapter.cancelTask(rec.botId);
+    }
+    return chosenFor;
+  }
+
+  private siteOf(base: Base): SerializedSite {
+    return { center: base.center };
+  }
+
+  /** The mine has room for one bot on each side of the staircase, and one in each gallery once it gets to the bottom. */
+  private mineTask(rec: BotRecord, id: string, base: Base, count: number): TaskDescriptor | null {
     const taken = this.busyAt(rec, base, (_, task) => task.type === 'dig_mine')
       .map(other => (this.activeTasks.get(other.botId) as Extract<TaskDescriptor, { type: 'dig_mine' }>).params.lane);
-    for (let lane = 0; lane < MINE_LANES; lane++) {
-      if (!taken.includes(lane)) return { id, type: 'dig_mine', params: { site: this.siteOf(base), lane, count: 32 } };
+    const lanes = MINE_LANES + (base.built?.includes('mine') ? GALLERIES : 0);
+    for (let lane = 0; lane < lanes; lane++) {
+      if (taken.includes(lane) || this.endedLanes.get(base.label)?.has(lane)) continue;
+      return { id, type: 'dig_mine', params: { site: this.siteOf(base), lane, count, supplies: [...this.plugSupplies(rec, base), ...this.torchSupplies(rec, base)] } };
     }
     return null;
+  }
+
+  /** Something to close caves and water off with, for whoever goes down without any. */
+  private plugSupplies(rec: BotRecord, base: Base): Supply[] {
+    const isAtHome = !!rec.position && isInsideWall(base.center, rec.position);
+    const carried = countWhere(rec.inventory, name => name === 'dirt' || name === 'cobblestone');
+    return isAtHome && carried < PLUGS ? this.spare(base, name => name === 'dirt' || name === 'cobblestone', PLUGS) : [];
+  }
+
+  /** Torches for the way down, or what they are made of. Nobody comes back from the bottom just for it. */
+  private torchSupplies(rec: BotRecord, base: Base): Supply[] {
+    const isAtHome = !!rec.position && isInsideWall(base.center, rec.position) && Math.abs(rec.position.y - base.center.y) < 3;
+    if (!isAtHome || countWhere(rec.inventory, name => name === 'torch') >= TORCHES_LEFT) return [];
+    const torches = this.spare(base, name => name === 'torch', TORCHES_DOWN);
+    if (torches.reduce((sum, { count }) => sum + count, 0) === TORCHES_DOWN) return torches;
+    const coal = this.spare(base, name => name === 'coal' || name === 'charcoal', TORCH_COAL);
+    const wood = this.spare(base, isLog, 1);
+    const hasAll = coal.reduce((sum, { count }) => sum + count, 0) === TORCH_COAL && wood.length > 0;
+    return hasAll ? [...coal, ...wood] : [];
   }
 
   private colonyWork(rec: BotRecord, id: string, base: Base): TaskDescriptor {
     // Self-defense is always on, so walking around the base keeps it clear of mobs
     const patrol: TaskDescriptor = { id, type: 'wander', params: { home: base.center, radius: 16 } };
     if (!base.isPlanned) return patrol;
+    const watch = this.watchTask(rec, id, base);
+    if (watch) return watch;
 
     const unseen = this.reachableChestsOf(base).find(chest => !this.stock.hasSeen(chest)
       && this.busyAt(rec, base, (_, task) => task.type === 'inspect' && task.params.chestPos === chest).length === 0);
@@ -779,39 +1034,60 @@ export class Orchestrator {
   }
 
   /** The most urgent thing the base needs that this bot can start now. */
-  private nextGoalTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
+  private nextGoalTask(rec: BotRecord, id: string, base: Base, indoorsOnly = false): TaskDescriptor | null {
     const chests = this.reachableChestsOf(base);
     const members = this.membersOf(base);
-    const owners = (tool: string) => members.filter(m => countWhere(m.inventory, name => name === tool) > 0).length;
+    const hasPickaxe = (m: BotRecord) => countWhere(m.inventory, name => name === 'iron_pickaxe') > 0;
     const goals = goalsOf({
       members: members.length,
-      ironPickaxes: owners('iron_pickaxe'),
-      ironSwords: owners('iron_sword'),
+      ironPickaxes: members.filter(hasPickaxe).length,
+      ingotsToOutfit: members.reduce((sum, m) => sum + ingotsFor(missingFromSet(m.inventory)), 0),
       chests: this.chestsOf(base).length,
       freeSlots: this.stock.freeSlots(chests),
       built: new Set(base.built),
       stored: matches => this.stock.count(chests, matches),
     }).filter(({ key }) => !base.trade || key === 'level' || key === 'chest');
 
+    // Whoever knows the way down the mine goes on with it for as long as the base needs stone
+    const isResumed = (key: GoalKey) => key === 'stone' && this.lastGoalOf.get(rec.botId) === key;
+    goals.sort((a, b) => Number(isResumed(b.key)) - Number(isResumed(a.key)));
+
     for (const { key, workers } of goals) {
       const others = this.busyAt(rec, base, other => this.goalOf.get(other.botId) === key).length;
       if (others >= workers) continue;
-      if ((key === 'pickaxe' || key === 'sword') && countWhere(rec.inventory, name => name === `iron_${key}`) > 0) continue;
+      if (key === 'pickaxe' && hasPickaxe(rec)) continue;
+      if (key === 'outfit' && !this.isNextToOutfit(rec, members)) continue;
       const task = this.gatheringTask(key, rec, id, base) ?? taskForGoal(key, {
         id, label: base.label, site: this.siteOf(base), chests, chestPos: this.resolveChest(rec, base),
-        stock: this.stock, isHelping: others > 0,
+        stock: this.stock, helpers: others, missingPieces: missingFromSet(rec.inventory),
       });
-      if (!task) continue;
+      if (!task || (indoorsOnly && !INDOOR_TASKS.has(task.type))) continue;
       this.goalOf.set(rec.botId, key);
+      this.lastGoalOf.set(rec.botId, key);
       return task;
     }
     return null;
   }
 
+  /** The iron goes to a few until they have it all: one helmet each would leave nobody ready to fight. */
+  private isNextToOutfit(rec: BotRecord, members: BotRecord[]): boolean {
+    const missing = (m: BotRecord) => ingotsFor(missingFromSet(m.inventory));
+    if (missing(rec) === 0) return false;
+    const inLine = [...members].sort((a, b) => missing(a) - missing(b));
+    return inLine.indexOf(rec) < ARMED_FIRST || inLine.slice(0, ARMED_FIRST).every(m => missing(m) === 0);
+  }
+
   private gatheringTask(key: GoalKey, rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
     if (key === 'food') return this.huntTask(id, base);
-    if (key === 'wood') return { id, type: 'collect_wood', params: { count: 16, forest: this.forests.get(base.label) } };
-    return key === 'stone' || key === 'ore' ? this.mineTask(rec, id, base) : null;
+    if (key === 'wood') {
+      if (this.woodless.has(base.label)) return { id, type: 'scout', params: { heading: this.scoutHeadingOf(rec.botId) } };
+      const forest = this.forests.get(base.label);
+      const isFar = forest && flatDistance(forest, base.center) > HOME_RANGE;
+      return { id, type: 'collect_wood', params: { count: isFar ? FAR_WOOD : 16, forest: isFar ? forest : undefined } };
+    }
+    if (key === 'ore') return this.mineTask(rec, id, base, ORE_TRIP);
+    const stoneTrip = base.built?.includes('furnace') ? STONE_TRIP : FIRST_STONE_TRIP;
+    return key === 'stone' ? this.mineTask(rec, id, base, stoneTrip) : null;
   }
 
   private tradeTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {

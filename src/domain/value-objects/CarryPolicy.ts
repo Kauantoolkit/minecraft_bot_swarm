@@ -55,6 +55,24 @@ export function hasStoneGear(items: CarriedItem[]): boolean {
   return owns('_pickaxe') && owns('_sword') && owns('_axe');
 }
 
+/** What a bot wears and wields to fight, and the ingots each piece takes. What helps most comes first. */
+export const IRON_SET: Record<string, number> = {
+  iron_sword: 2,
+  iron_chestplate: 8,
+  iron_leggings: 7,
+  iron_helmet: 5,
+  iron_boots: 4,
+};
+
+/** Pieces of the set a bot does not have, neither on nor in its bag. */
+export function missingFromSet(items: CarriedItem[]): string[] {
+  return Object.keys(IRON_SET).filter(piece => !items.some(item => item.name === piece));
+}
+
+export function ingotsFor(pieces: string[]): number {
+  return pieces.reduce((total, piece) => total + IRON_SET[piece], 0);
+}
+
 /** Items to hand over, already discounting what the bot keeps. */
 export function surplusOf(items: CarriedItem[]): CarriedItem[] {
   const totals = new Map<string, number>();
@@ -69,6 +87,8 @@ export function surplusOf(items: CarriedItem[]): CarriedItem[] {
     if (GEAR.test(name)) continue;
     const total = totals.get(name)!;
     let keep = RESERVES[name] ?? 0;
+    // Either will do to close a hole or climb out of one, and the base has no use for the earth
+    if (name === 'cobblestone') keep = Math.max(0, keep - (totals.get('dirt') ?? 0));
     if (isEdible(name)) {
       keep = Math.min(foodToKeep, total);
       foodToKeep -= keep;
