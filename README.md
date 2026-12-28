@@ -74,6 +74,7 @@ npm start
 Num servidor vanilla 1.21.1 local:
 
 - Num mundo novo, numa planície com poucas árvores, 6 bots passaram sozinhos por todas as etapas: pátio, baú, mesa, fornalha, tochas, carne assada, 7 barras de ferro, um balde e a primeira picareta de ferro. A colônia chegou a 9 bots, que passaram a noite abrigados, e de manhã três saíram para fundar um posto. O programa foi reiniciado algumas vezes para correções, com o relógio do jogo voltando para a manhã; não foi uma rodada contínua. Com 9 bots, ele ocupou cerca de 2 GB de memória.
+- Em outra rodada, esta contínua, de 27 minutos num mundo novo de montanha, 6 bots montaram a base com fornalha e tochas, assaram carne, atravessaram a noite e viraram 8, sem reinício e sem mortes. O primeiro minério de ferro só apareceu perto do fim.
 - Num teste de caça com os bots já equipados, quatro derrubaram um jogador simulado que revidava, sem baixas, e outro que fugia, em cerca de dois minutos. Contra um com armadura de ferro e espada de diamante, venceram, mas perderam dois bots.
 - Seis bots escavaram juntos um bloco de 5 × 2 × 8, e a contagem no servidor deu os 80 lugares vazios.
 - Dois bots de guarda atacaram o jogador da lista de inimigos e deixaram em paz o amigo e o neutro que estavam por perto.
@@ -84,6 +85,7 @@ Num servidor vanilla 1.21.1 local:
 - A evolução para nas ferramentas de ferro. A colônia não planta, não cria animais e não faz armadura.
 - A base fica na superfície, sem muro nem guarda à noite: um jogador que a encontre pode abrir os baús.
 - A principal precisa de pelo menos 6 bots e de uma picareta de ferro para fundar o primeiro posto, e de mais um bot a cada posto que já existe.
+- Em montanha, com os bots espalhados pela mina, a caça pode não se juntar: num teste, o alvo passou quase três minutos sem ser atingido.
 - Onde há pouca árvore, um bot sem ferramentas pode passar vários minutos procurando madeira.
 - A visão em 3D é simplificada: não mostra armadura, item na mão nem a luz da noite. De fora, a câmera pode começar dentro da terra se o bot estiver numa mina. O pacote dela ocupa uns 300 MB em `node_modules`.
 - Uma escavação grande (`quarry`) para ao anoitecer. O mesmo comando, de manhã, continua de onde parou.
