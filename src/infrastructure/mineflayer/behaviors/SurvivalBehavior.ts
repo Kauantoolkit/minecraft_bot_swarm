@@ -9,6 +9,7 @@ import { CraftingBehavior } from './CraftingBehavior';
 import { InventoryBehavior } from './InventoryBehavior';
 import { MiningBehavior } from './MiningBehavior';
 import { collectDrops } from './drops';
+import { reachLand } from './land';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { isFree, isSolid, placeNearby } from './placement';
 import { attackDelayMs, equipBestWeapon } from './weapons';
@@ -41,7 +42,9 @@ export class SurvivalBehavior {
   async gearUp(domainBot: Bot): Promise<void> {
     const mfBot = this.require(domainBot);
 
-    if (!this.has(mfBot, name => name.endsWith('_pickaxe'))) {
+    // One that broke its pickaxe usually carries enough stone for another
+    const hasStone = this.count(mfBot, 'cobblestone') >= STONE_TOOLS.reduce((total, t) => total + t.stone, 0);
+    if (!hasStone && !this.has(mfBot, name => name.endsWith('_pickaxe'))) {
       const table = this.count(mfBot, 'crafting_table') > 0 ? 0 : 4;
       await this.ensurePlanks(domainBot, table + 3 + 4);
       await this.crafting.craftAll(domainBot, [
@@ -194,6 +197,7 @@ export class SurvivalBehavior {
 
     let roof: Vec3 | null = null;
     for (let attempt = 0; attempt < 5 && !roof && inTheDark(); attempt++) {
+      await reachLand(mfBot); // there is no hole to dig in the middle of a lake
       roof = await this.digIn(mfBot);
       if (!roof) await this.wander(domainBot, mfBot.entity.position, 24);
     }
@@ -207,12 +211,15 @@ export class SurvivalBehavior {
     try {
       while (inTheDark() && mfBot.health > 0) {
         throwIfCancelled(mfBot);
+        // Players see the name of a standing bot through the ground. Every time, because an order clears it
+        mfBot.setControlState('sneak', true);
         await this.closeOpenings(mfBot); // a neighbour may have dug through a wall
         if (mfBot.food < 18 || mfBot.health < 14) await this.inventory.eat(domainBot).catch(() => {});
         await sleep(1_000);
       }
     } finally {
       runtime.sheltered = false;
+      mfBot.setControlState('sneak', false);
     }
     const block = mfBot.blockAt(roof);
     if (block && isSolid(block)) await mfBot.dig(block, true).catch(() => {});

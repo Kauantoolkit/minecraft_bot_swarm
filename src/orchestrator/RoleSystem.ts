@@ -1,4 +1,5 @@
 import { Role, ColonyPhase, BotRecord } from './GlobalState';
+import type { Trade } from './Colony';
 
 /**
  * Determines which role each bot should have given the current swarm size.
@@ -32,6 +33,14 @@ export function assignRoles(botCount: number): Role[] {
     ...fill('farmer',  farmers),
     ...fill('soldier', soldiers),
   ];
+}
+
+const TRADE_ROLES: Record<Trade, Role> = { food: 'farmer', stone: 'miner', wood: 'builder' };
+
+/** One bot in five carries what the others gather, and there is always at least one. */
+export function assignOutpostRoles(trade: Trade, botCount: number): Role[] {
+  const haulers = Math.ceil(botCount / 5);
+  return [...fill('hauler', haulers), ...fill(TRADE_ROLES[trade], botCount - haulers)];
 }
 
 function fill(role: Role, n: number): Role[] {

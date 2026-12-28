@@ -20,6 +20,8 @@ export const config = {
   },
   swarm: {
     botCount: parseInt(requireEnv('BOT_COUNT', '10'), 10),
+    // The colony grows on its own up to here; each bot takes some 180 MB of memory
+    maxBots: parseInt(requireEnv('MAX_BOTS', '20'), 10),
     usernamePrefix: requireEnv('BOT_USERNAME_PREFIX', 'SwarmBot'),
     spawnDelayMs: parseInt(requireEnv('BOT_SPAWN_DELAY_MS', '15'), 10),
   },

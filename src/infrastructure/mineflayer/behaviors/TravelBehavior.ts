@@ -1,10 +1,9 @@
-import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { MetaStore } from '../BotMeta';
 import { goTo } from './navigation';
-import { isFree, isSolid } from './placement';
+import { reachLand } from './land';
 
 /** Shorter than the view distance, so the path is always planned over loaded terrain. */
 const LEG = 40;
@@ -33,19 +32,6 @@ export class TravelBehavior {
       if (mfBot.entity.position.xzDistanceTo(from) >= LEG / 4) detour = 0;
       else if (++detour >= DETOURS.length) throw new Error('No way forward');
     }
-    await this.reachLand(mfBot);
-  }
-
-  private async reachLand(mfBot: MineflayerBot): Promise<void> {
-    const feet = mfBot.entity.position.floored();
-    if (isSolid(mfBot.blockAt(feet.offset(0, -1, 0)))) return;
-    const land = mfBot.findBlocks({
-      matching: b => ['grass_block', 'dirt', 'sand', 'stone', 'podzol', 'snow_block'].includes(b.name),
-      maxDistance: 48,
-      count: 200,
-    }).find(p => isFree(mfBot.blockAt(p.offset(0, 1, 0))) && isFree(mfBot.blockAt(p.offset(0, 2, 0))));
-    if (!land || !(await goTo(mfBot, new goals.GoalBlock(land.x, land.y + 1, land.z), 45_000))) {
-      throw new Error('The destination is under water');
-    }
+    if (!await reachLand(mfBot)) throw new Error('The destination is under water');
   }
 }

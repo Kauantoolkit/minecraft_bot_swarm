@@ -5,14 +5,17 @@ import {
   GlobalState, BotRecord, ColonyPhase,
   createGlobalState, applySnapshot,
 } from './GlobalState';
-import { Base, Colony, flatDistance, HOME_RANGE, MIN_BASE_SIZE, MIN_MOVING_SIZE, PARTY_SIZE } from './Colony';
+import {
+  Base, Colony, DELIVERIES_PER_BOT, DELIVERIES_PER_LOAD, flatDistance, HOME_RANGE, MIN_BASE_SIZE, PARTY_SIZE, Trade,
+} from './Colony';
 import { Manhunt } from './Manhunt';
 import { TerrainMap } from './TerrainMap';
-import { assignRoles, mineTargetForPhase } from './RoleSystem';
+import { assignOutpostRoles, assignRoles, mineTargetForPhase } from './RoleSystem';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
-import { countFood, countWhere, FOOD_RESERVE, hasStoneGear, surplusOf } from '../domain/value-objects/CarryPolicy';
+import { countFood, countWhere, FOOD_RESERVE, hasStoneGear, isEdible, surplusOf } from '../domain/value-objects/CarryPolicy';
 import { isNight } from '../domain/value-objects/DayCycle';
+import { NOTHING_TO_CARRY } from '../ipc/messages';
 import type { BotSnapshot, SerializedVec3, TaskDescriptor, TerrainCell } from '../ipc/messages';
 
 const TICK_MS    = 2_000;  // how often the Orchestrator wakes up
@@ -21,8 +24,16 @@ const MIN_FOOD   = 3;
 const DEPOSIT_THRESHOLD = 12;
 const FOOD_TO_SHARE = 5;
 const LAST_DEPARTURE = 6_000; // noon: leaving later would mean arriving at night
+const LAST_BIRTH = 9_000;     // a new bot needs daylight to make its tools
+const LAST_HAUL = 9_000;      // there and back before dark
 const ARRIVAL_RADIUS = 16;
 const TRAVEL_HEALTH = 14;
+
+/** How the colony gets new bots, and how many it may have. */
+export interface Growth {
+  limit: number;
+  addBot(): Promise<void>;
+}
 
 /**
  * Central brain — runs in the main thread on a fixed tick interval.
@@ -57,6 +68,8 @@ export class Orchestrator {
   private readonly staffing = new Map<string, string>();
   /** Bots making the chest their group will take to the next base. */
   private readonly packers = new Set<string>();
+  /** The base a new bot is on its way to. */
+  private awaited: Base | null = null;
 
   /** Last task given to each bot. */
   private readonly activeTasks = new Map<string, TaskDescriptor>();
@@ -68,6 +81,7 @@ export class Orchestrator {
     private readonly adapter: WorkerCommandAdapter,
     private readonly repository: IBotRepository,
     private readonly storage: StorageCache,
+    private readonly growth: Growth,
     /** If false the Orchestrator only tracks state but never assigns tasks. */
     private autonomousMode = true,
   ) {
@@ -92,7 +106,13 @@ export class Orchestrator {
       this.reviewHunt(botId, true);
       this.reviewArrival(botId);
       const task = this.activeTasks.get(botId);
-      if (task?.type === 'deposit') this.chestMisses.delete(this.positionKey(task.params.chestPos));
+      const chest = this.deliveredTo(task);
+      if (chest) {
+        this.chestMisses.delete(this.positionKey(chest));
+        const receiver = this.colony.nearestTo(chest);
+        if (receiver) this.colony.countDelivery(receiver);
+      }
+      if (task?.type === 'haul' && rec) this.reviewLoad(rec, task.params.pickup);
       if (task?.type === 'chase' && this.manhunt.assignmentOf(botId)) this.manhunt.reportKill();
     });
 
@@ -103,6 +123,11 @@ export class Orchestrator {
       if (this.activeTasks.get(botId)?.type === 'chase') {
         this.manhunt.drop(botId);
         return; // says nothing about how work is going at the base
+      }
+      const task = this.activeTasks.get(botId);
+      if (rec && task?.type === 'haul' && error === NOTHING_TO_CARRY) {
+        this.reviewLoad(rec, task.params.pickup);
+        return; // goes back to gathering
       }
       if (rec) rec.failCount++;
       this.reviewChest(botId, error);
@@ -234,13 +259,27 @@ export class Orchestrator {
       }));
   }
 
-  bases(): Array<{ label: string; center: SerializedVec3; reached: boolean; chests: SerializedVec3[]; members: string[] }> {
+  /** How many bots the colony had when the program last ran. */
+  savedPopulation(): number { return this.colony.population(); }
+
+  bases(): Array<{
+    label: string;
+    center: SerializedVec3;
+    reached: boolean;
+    chests: SerializedVec3[];
+    members: string[];
+    /** Null for the main base, which does a bit of everything. */
+    trade: Trade | null;
+    deliveriesToGrow: number | null;
+  }> {
     return this.colony.list().map(base => ({
       label: base.label,
       center: base.center,
       reached: base.reached,
       chests: this.chestsOf(base),
       members: this.membersOf(base).map(rec => rec.username),
+      trade: base.trade ?? null,
+      deliveriesToGrow: base === this.colony.main() ? this.deliveriesToGrow() : null,
     }));
   }
 
@@ -254,6 +293,7 @@ export class Orchestrator {
     if (!this.housePopulation()) return;
     for (const base of this.colony.list()) this.assignBaseRoles(base);
     this.reviewExpansion();
+    this.reviewGrowth();
     // Every time, because a worker that restarted no longer knows it
     this.adapter.watchFor([...this.state.threats]);
     this.manhunt.review(
@@ -304,7 +344,9 @@ export class Orchestrator {
       this.colony.settleFirst(this.toBlockPos(position));
     }
     for (const rec of records) {
-      if (!rec.base && rec.position) rec.base = this.colony.homeOf(rec.botId, rec.position).label;
+      if (rec.base || !rec.position) continue;
+      if (this.awaited && !this.colony.hasHome(rec.botId)) this.colony.moveTo(rec.botId, this.awaited);
+      rec.base = this.colony.homeOf(rec.botId, rec.position).label;
     }
     return true;
   }
@@ -317,13 +359,20 @@ export class Orchestrator {
     return Array.from(this.state.bots.values()).filter(rec => rec.base === base.label);
   }
 
-  /** Every base needs its own mix of roles, so they change when somebody moves in or out. */
+  private isInhabited(base: Base): boolean {
+    return this.membersOf(base).length > 0;
+  }
+
+  /**
+   * The main base has a mix of roles. In an outpost everybody gathers the same
+   * thing, except for the one that takes it to the main base.
+   */
   private assignBaseRoles(base: Base): void {
     const members = this.membersOf(base);
     const staff = members.map(rec => rec.botId).join(',');
     if (this.staffing.get(base.label) === staff) return;
     this.staffing.set(base.label, staff);
-    const roles = assignRoles(members.length);
+    const roles = base.trade ? assignOutpostRoles(base.trade, members.length) : assignRoles(members.length);
     members.forEach((rec, i) => {
       rec.role = roles[i] ?? 'miner';
       console.log(`[Orchestrator] ${rec.username} → role: ${rec.role} (${base.label})`);
@@ -345,55 +394,65 @@ export class Orchestrator {
     return !base.reached || (!!rec.position && flatDistance(rec.position, base.center) > HOME_RANGE);
   }
 
+  /** Deliveries the main base still needs for one more bot, or null when the colony cannot grow. */
+  private deliveriesToGrow(): number | null {
+    const main = this.colony.main();
+    if (!this.isSettled(main) || this.repository.count() >= this.growth.limit) return null;
+    return Math.max(0, DELIVERIES_PER_BOT - (main.deliveries ?? 0));
+  }
+
+  /** What reaches the main base brings new bots, who start with nothing. No base has a maximum size. */
+  private reviewGrowth(): void {
+    if (this.awaited || this.deliveriesToGrow() !== 0) return; // one at a time
+    const hour = Array.from(this.state.bots.values()).find(rec => rec.connected)?.timeOfDay ?? 0;
+    if (hour > LAST_BIRTH) return;
+
+    const main = this.colony.main();
+    // The main base grows twice as much as each outpost
+    const crowding = (base: Base) => this.membersOf(base).length / (base === main ? 2 : 1);
+    const base = this.colony.list()
+      .filter(b => b === main || (this.isInhabited(b) && this.isSettled(b)))
+      .sort((a, b) => crowding(a) - crowding(b))[0];
+    this.colony.spendDeliveries(main);
+    this.awaited = base;
+    console.log(`[Orchestrator] Supplies for one more bot, who will live in ${base.label}`);
+    this.growth.addBot()
+      .catch((err: Error) => console.warn(`[Orchestrator] No new bot: ${err.message}`))
+      // Leaves time for its first report, which is when it gets its home
+      .finally(() => setTimeout(() => { this.awaited = null; }, 10_000));
+  }
+
   /**
-   * In the morning, a base with people to spare sends a group to found another
-   * one, and the group of an outpost that is up and running leaves it for the
-   * next. The empty outposts stay, with their chests.
+   * In the morning, a main base with people to spare sends a group to found
+   * another outpost. Each one makes it wait to be bigger before the next.
    */
   private reviewExpansion(): void {
     this.packers.clear();
-    const inhabited = this.colony.list().filter(base => this.membersOf(base).length > 0);
+    const inhabited = this.colony.list().filter(base => this.isInhabited(base));
     if (inhabited.some(base => !this.isSettled(base))) return; // one at a time
 
-    for (const base of inhabited) {
-      const members = this.membersOf(base);
-      if (members.length === 1 && this.joinOthers(members[0], base, inhabited)) return;
-      const canSplit = members.length >= MIN_BASE_SIZE + PARTY_SIZE;
-      const canMoveOn = members.length >= MIN_MOVING_SIZE && this.colony.canBeLeft(base);
-      if (!canSplit && !canMoveOn) continue;
+    const main = this.colony.main();
+    const outposts = inhabited.filter(base => base !== main).length;
+    const members = this.membersOf(main).filter(rec => rec.connected);
+    if (members.length < MIN_BASE_SIZE + PARTY_SIZE + outposts) return;
 
-      const partySize = canSplit ? PARTY_SIZE : members.length;
-      const ready = members.filter(rec => this.isReadyToLeave(rec, base));
-      if (ready.length < partySize) continue;
+    const ready = members.filter(rec => this.isReadyToLeave(rec, main));
+    if (ready.length < PARTY_SIZE) return;
 
-      const founder = ready.find(rec => countWhere(rec.inventory, name => name === 'chest') > 0);
-      if (!founder) {
-        this.packers.add(ready[0].botId);
-        continue;
-      }
-      const others = ready
-        .filter(rec => rec !== founder)
-        .sort((a, b) => countFood(b.inventory) - countFood(a.inventory))
-        .slice(0, partySize - 1);
-      this.sendParty(base, [founder, ...others]);
+    const founder = ready.find(rec => countWhere(rec.inventory, name => name === 'chest') > 0);
+    if (!founder) {
+      this.packers.add(ready[0].botId);
       return;
     }
-  }
-
-  /** Somebody left alone at an outpost moves in with the nearest group. */
-  private joinOthers(rec: BotRecord, base: Base, inhabited: Base[]): boolean {
-    const others = inhabited.filter(other => other !== base && this.membersOf(other).length >= MIN_MOVING_SIZE);
-    const next = this.colony.nearestTo(base.center, others);
-    if (!next || base === this.colony.list()[0] || !this.isReadyToLeave(rec, base)) return false;
-    this.colony.moveTo(rec.botId, next);
-    rec.base = next.label;
-    console.log(`[Orchestrator] ${rec.username} is alone at ${base.label} and moves to ${next.label}`);
-    return true;
+    const others = ready
+      .filter(rec => rec !== founder)
+      .sort((a, b) => countFood(b.inventory) - countFood(a.inventory))
+      .slice(0, PARTY_SIZE - 1);
+    this.sendParty(main, [founder, ...others]);
   }
 
   private isReadyToLeave(rec: BotRecord, base: Base): boolean {
-    return rec.connected
-      && rec.timeOfDay < LAST_DEPARTURE
+    return rec.timeOfDay < LAST_DEPARTURE
       && !this.paused.has(rec.botId)
       && !this.isAwayFrom(base, rec)
       && rec.health >= TRAVEL_HEALTH
@@ -402,9 +461,13 @@ export class Orchestrator {
   }
 
   private sendParty(from: Base, party: BotRecord[]): void {
-    const base = this.colony.found(from, party.map(rec => rec.botId));
+    // An outpost that lost its people is taken back before founding another
+    const vacant = this.colony.list().find(b => b !== from && this.isSettled(b) && !this.isInhabited(b));
+    const base = vacant ?? this.colony.found(from, party.map(rec => rec.botId));
+    if (vacant) for (const rec of party) this.colony.moveTo(rec.botId, vacant);
     const { x, z } = base.center;
-    console.log(`[Orchestrator] ${party.map(rec => rec.username).join(', ')} leave ${from.label} to found ${base.label} near (${x}, ${z})`);
+    const purpose = vacant ? 'take back' : 'found';
+    console.log(`[Orchestrator] ${party.map(rec => rec.username).join(', ')} leave ${from.label} to ${purpose} ${base.label} near (${x}, ${z})`);
     for (const rec of party) {
       rec.base = base.label;
       rec.failCount = 0;
@@ -433,10 +496,64 @@ export class Orchestrator {
     }
   }
 
-  /** The nearest chest of the bot's own base that still has room. */
-  private resolveChest(rec: BotRecord): SerializedVec3 | null {
+  // ── Links between the main base and the outposts ──────────────────────────
+
+  /**
+   * The hauler of an outpost takes what was gathered there to the main base,
+   * and comes back with food for the ones who stayed. Returns null when there
+   * is no trip to make.
+   */
+  private haulTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
+    const main = this.colony.main();
+    if (rec.role !== 'hauler' || base === main || !base.reached || !rec.position) return null;
+    const homeChest = this.resolveChest(rec, base);
+    const mainChest = this.resolveChest(rec, main);
+    if (!homeChest || !mainChest) return null;
+
+    const isCloserToMain = flatDistance(rec.position, main.center) < flatDistance(rec.position, base.center);
+    if (this.isAwayFrom(base, rec) && isCloserToMain) {
+      if (countWhere(surplusOf(rec.inventory), name => !isEdible(name)) >= DEPOSIT_THRESHOLD) {
+        return { id, type: 'deposit', params: { chestPos: mainChest } }; // the night caught it on the way
+      }
+      if (base.trade === 'food') return null;
+      return { id, type: 'haul', params: { pickup: mainChest, dropoff: homeChest, cargo: 'food', required: false } };
+    }
+
+    const hasLoad = (base.deliveries ?? 0) >= DELIVERIES_PER_LOAD;
+    if (!hasLoad || rec.timeOfDay > LAST_HAUL || this.isAwayFrom(base, rec)) return null;
+    const cargo = base.trade === 'food' ? 'food' : 'materials';
+    return { id, type: 'haul', params: { pickup: homeChest, dropoff: mainChest, cargo, required: true } };
+  }
+
+  /** The load of an outpost left, or there was none after all. */
+  private reviewLoad(rec: BotRecord, pickup: SerializedVec3): void {
+    const base = this.baseOf(rec);
+    if (this.colony.nearestTo(pickup) === base) this.colony.spendDeliveries(base);
+  }
+
+  /** The chest a finished task put things in, if any. */
+  private deliveredTo(task: TaskDescriptor | undefined): SerializedVec3 | null {
+    if (task?.type === 'deposit') return task.params.chestPos;
+    // Food brought from the main base is not something the outpost gathered
+    if (task?.type === 'haul' && task.params.required) return task.params.dropoff;
+    return null;
+  }
+
+  /** Another base to eat at when there is nothing at home: one that hunts for all, or the main one. */
+  private larderElsewhere(rec: BotRecord, base: Base): SerializedVec3 | undefined {
+    const position = rec.position;
+    if (!position) return undefined;
+    const main = this.colony.main();
+    const suppliers = this.colony.list()
+      .filter(b => b !== base && (b === main || b.trade === 'food') && this.isSettled(b));
+    const nearest = this.colony.nearestTo(position, suppliers);
+    return (nearest && this.resolveChest(rec, nearest)) ?? undefined;
+  }
+
+  /** The nearest chest of a base that still has room. */
+  private resolveChest(rec: BotRecord, base = this.baseOf(rec)): SerializedVec3 | null {
     const from = rec.position ?? { x: 0, y: 64, z: 0 };
-    return this.chestsOf(this.baseOf(rec))
+    return this.chestsOf(base)
       .filter(pos => !this.unusableChests.has(this.positionKey(pos)))
       .sort((a, b) => flatDistance(a, from) - flatDistance(b, from))[0] ?? null;
   }
@@ -444,8 +561,12 @@ export class Orchestrator {
   /** Learns from failed deliveries which chests are full and which no longer exist. */
   private reviewChest(botId: string, error: string): void {
     const task = this.activeTasks.get(botId);
-    if (task?.type !== 'deposit') return;
-    const { chestPos } = task.params;
+    let chests: SerializedVec3[] = [];
+    if (task?.type === 'deposit') chests = [task.params.chestPos];
+    if (task?.type === 'haul') chests = [task.params.pickup, task.params.dropoff];
+    // The error says which one
+    const chestPos = chests.find(chest => error.includes(`(${this.positionKey(chest)})`));
+    if (!chestPos) return;
     const key = this.positionKey(chestPos);
     if (error.includes('not a chest')) this.storage.removeAt(chestPos);
     if (error.includes('chest full')) this.unusableChests.add(key);
@@ -509,6 +630,8 @@ export class Orchestrator {
       return { id, type: 'wander', params: { home: around, radius: 48 } };
     }
     if (!hasStoneGear(rec.inventory)) return { id, type: 'gear', params: {} };
+    const trip = countFood(rec.inventory) >= MIN_FOOD || this.isAwayFrom(base, rec) ? this.haulTask(rec, id, base) : null;
+    if (trip) return trip;
     if (this.isAwayFrom(base, rec)) {
       return { id, type: 'travel', params: { destination: home, radius: ARRIVAL_RADIUS } };
     }
@@ -523,7 +646,9 @@ export class Orchestrator {
     }
     if (countFood(rec.inventory) < MIN_FOOD) {
       // Bots that find no animals live off what the others brought home
-      const larder = rec.failCount > 0 && chestPos ? chestPos : undefined;
+      let larder: SerializedVec3 | undefined;
+      if (rec.failCount === 1) larder = chestPos ?? undefined;
+      if (rec.failCount > 1) larder = this.larderElsewhere(rec, base) ?? chestPos ?? undefined;
       return this.huntTask(id, base, larder);
     }
     if (this.packers.has(rec.botId)) return { id, type: 'pack_chest', params: {} };
@@ -550,6 +675,11 @@ export class Orchestrator {
     else this.huntingGrounds.delete(rec.base);
   }
 
+  /** Each member digs its own staircase, so they do not get in each other's way. */
+  private mineTask(rec: BotRecord, id: string, base: Base): TaskDescriptor {
+    return { id, type: 'dig_mine', params: { base: base.center, lane: this.membersOf(base).indexOf(rec), count: 24 } };
+  }
+
   private colonyWork(rec: BotRecord, id: string, base: Base): TaskDescriptor {
     switch (rec.role) {
       case 'farmer':
@@ -558,16 +688,20 @@ export class Orchestrator {
         // Self-defense is always on, so walking around the base keeps it clear of mobs
         return { id, type: 'wander', params: { home: base.center, radius: 16 } };
       case 'hauler':
-        return { id, type: 'mine', params: { blockName: 'stone', count: 16 } };
+        // Between trips it helps with the trade of its outpost
+        if (base.trade === 'food') return this.huntTask(id, base);
+        if (base.trade === 'wood') return { id, type: 'collect_wood', params: { count: 16 } };
+        return this.mineTask(rec, id, base);
       case 'builder':
         return { id, type: 'collect_wood', params: { count: 16 } };
       default: {
+        if (base.trade === 'stone') return this.mineTask(rec, id, base);
         if (this.state.phase !== 'bootstrap') {
           return { id, type: 'mine', params: { blockName: mineTargetForPhase(this.state.phase), count: 16 } };
         }
         return this.taskCounter % 2 === 0
           ? { id, type: 'collect_wood', params: { count: 16 } }
-          : { id, type: 'mine', params: { blockName: 'stone', count: 16 } };
+          : this.mineTask(rec, id, base);
       }
     }
   }

@@ -55,6 +55,11 @@ export interface BotWorkerData {
 
 // ── Task descriptors (serialisable across thread boundary) ────────────────────
 
+/** What goes from the chest of one base to the chest of another. */
+export type Cargo = 'food' | 'materials';
+/** Why a haul failed when the chest had none of the cargo. */
+export const NOTHING_TO_CARRY = 'Nothing to carry';
+
 export type TaskDescriptor =
   | { id: string; type: 'idle';         params: { durationMs?: number } }
   | { id: string; type: 'gear';         params: Record<string, never> }
@@ -65,9 +70,11 @@ export type TaskDescriptor =
   | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
   | { id: string; type: 'pack_chest';   params: Record<string, never> }
   | { id: string; type: 'mine';         params: { blockName: string; count: number; chestPos?: SerializedVec3 } }
+  | { id: string; type: 'dig_mine';     params: { base: SerializedVec3; /** Which staircase of the base. */ lane: number; count: number } }
   | { id: string; type: 'collect_wood'; params: { count: number; chestPos?: SerializedVec3 } }
   | { id: string; type: 'deposit';      params: { chestPos: SerializedVec3 } }
-  | { id: string; type: 'guard';        params: { x: number; y: number; z: number; radius: number } }
+  | { id: string; type: 'haul';         params: { pickup: SerializedVec3; dropoff: SerializedVec3; cargo: Cargo; /** Fail instead of walking with nothing. */ required: boolean } }
+  | { id: string; type: 'guard';      params: { x: number; y: number; z: number; radius: number } }
   | { id: string; type: 'farm';         params: { centerX: number; centerZ: number; radius: number } }
   | { id: string; type: 'explore';      params: { direction: 'north' | 'south' | 'east' | 'west' | 'auto' } }
   | { id: string; type: 'craft';         params: { itemName: string; count: number } }

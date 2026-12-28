@@ -6,6 +6,10 @@ import type { Block } from 'prismarine-block';
 import { isEdible, surplusOf } from '../../../domain/value-objects/CarryPolicy';
 import { createDryMovements } from '../physics/PhysicsPatch';
 import { goTo } from './navigation';
+import type { Cargo } from '../../../ipc/messages';
+
+/** Food is scarce, so a load never empties the chest of a big group. */
+const CARGO_SIZE: Record<Cargo, number> = { food: 24, materials: 256 };
 
 /** Minimum empty inventory slots before the bot considers itself "full". */
 export const INVENTORY_FULL_THRESHOLD = 5;
@@ -105,13 +109,32 @@ export class StorageBehavior {
 
   /** Takes up to `count` food items of any kind. Returns how many it got. */
   async withdrawFood(domainBot: Bot, chestPos: Vec3, count: number): Promise<number> {
+    const taken = await this.withdrawWhere(domainBot, chestPos, isEdible, count);
+    if (taken > 0) console.log(`[Storage] ${domainBot.username}: took ${taken} food`);
+    return taken;
+  }
+
+  /** Fills up with what another base needs. Returns how many items it got. */
+  async loadCargo(domainBot: Bot, chestPos: Vec3, cargo: Cargo): Promise<number> {
+    const wanted = (name: string) => isEdible(name) === (cargo === 'food');
+    const taken = await this.withdrawWhere(domainBot, chestPos, wanted, CARGO_SIZE[cargo]);
+    console.log(`[Storage] ${domainBot.username}: loaded ${taken} ${cargo}`);
+    return taken;
+  }
+
+  private async withdrawWhere(
+    domainBot: Bot,
+    chestPos: Vec3,
+    wanted: (name: string) => boolean,
+    count: number,
+  ): Promise<number> {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return 0;
     const chest = await mfBot.openContainer(await this.goToChest(mfBot, normalizeBlockPos(chestPos)));
     let taken = 0;
     try {
-      for (const item of chest.containerItems().filter(i => isEdible(i.name))) {
-        if (taken >= count) break;
+      for (const item of chest.containerItems().filter(i => wanted(i.name))) {
+        if (taken >= count || isInventoryFull(mfBot)) break;
         const amount = Math.min(item.count, count - taken);
         await chest.withdraw(item.type, null, amount);
         taken += amount;
@@ -119,7 +142,6 @@ export class StorageBehavior {
     } finally {
       chest.close();
     }
-    if (taken > 0) console.log(`[Storage] ${domainBot.username}: took ${taken} food`);
     return taken;
   }
 

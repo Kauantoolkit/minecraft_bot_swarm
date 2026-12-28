@@ -1,6 +1,7 @@
 import mineflayer, { Bot as MineflayerBot } from 'mineflayer';
 import { pathfinder } from 'mineflayer-pathfinder';
 import type { BotView } from '../web/BotView';
+import type { Cargo } from '../../ipc/messages';
 import { Bot } from '../../domain/entities/Bot';
 import { BotState } from '../../domain/value-objects/BotState';
 import { ConnectionOptions } from '../network/NetworkProvider';
@@ -59,6 +60,8 @@ export class MineflayerAdapter implements IBotAdapter {
   getMode(bot: Bot): string {
     const meta = this.metaStore.get(bot);
     if (!meta) return 'idle';
+    const mfBot = bot.handle as MineflayerBot | null;
+    if (mfBot && runtimeOf(mfBot).sheltered) return 'sheltered';
     const primary = meta.activeMode || 'idle';
     const hasDefend = !!(meta as { defendListener?: unknown }).defendListener;
     return hasDefend && !primary.startsWith('defend') ? `${primary}+defend` : primary;
@@ -239,6 +242,10 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.miningBehavior.collect(domainBot, blockName, count, this.depositTo(chestPos));
   }
 
+  digStairs(domainBot: Bot, base: Vec3, lane: number, count: number): Promise<void> {
+    return this.miningBehavior.digStairs(domainBot, base, lane, count);
+  }
+
   collectVein(domainBot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void> {
     return this.miningBehavior.collectVein(domainBot, blockName, count, this.depositTo(chestPos));
   }
@@ -314,6 +321,10 @@ export class MineflayerAdapter implements IBotAdapter {
 
   withdrawFood(domainBot: Bot, chestPos: Vec3, count: number): Promise<number> {
     return this.storageBehavior.withdrawFood(domainBot, chestPos, count);
+  }
+
+  loadCargo(domainBot: Bot, chestPos: Vec3, cargo: Cargo): Promise<number> {
+    return this.storageBehavior.loadCargo(domainBot, chestPos, cargo);
   }
 
   hunt(domainBot: Bot, count: number, grounds: Vec3): Promise<void> {

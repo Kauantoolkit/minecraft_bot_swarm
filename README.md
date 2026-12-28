@@ -1,6 +1,6 @@
 # Minecraft Bot Swarm
 
-Uma colônia de bots de Minecraft que se vira sozinha. Eles entram num mundo novo sem nada, fazem ferramentas, procuram comida, passam a noite abrigados, fundam uma segunda base longe da primeira e caçam em grupo um jogador marcado pelo nome.
+Uma colônia de bots de Minecraft que se vira sozinha. Eles entram num mundo novo sem nada, fazem ferramentas, procuram comida, passam a noite abrigados, recebem bots novos, fundam postos ligados à base principal e caçam em grupo um jogador marcado pelo nome.
 
 ![Painel da colônia: quatro bots atacam o jogador marcado, com as duas bases no mapa](docs/painel.png)
 
@@ -8,8 +8,9 @@ Feito em TypeScript sobre Mineflayer. O Minecraft é o ambiente de teste; o assu
 
 ## O que a colônia faz
 
-- **Sobrevive.** Cada bot cuida primeiro de si: ferramentas de pedra, comida e abrigo cavado ao anoitecer. Depois trabalha para a base: madeira, pedra, caça e entregas no baú.
-- **Se espalha.** Quando uma base tem gente e suprimento de sobra, três bots partem de manhã com um baú na bagagem e fundam outra a uns 160 blocos. Depois que ela tem baú e o grupo tem comida e ferramentas, ele segue numa das manhãs seguintes para fundar a próxima. A primeira base continua habitada. Se o lugar não serve, tentam outro.
+- **Sobrevive.** Cada bot cuida primeiro de si: ferramentas de pedra, comida e abrigo cavado ao anoitecer, onde ficam agachados para o nome não aparecer através da terra. Depois trabalha para a base: madeira, pedra, caça e entregas no baú.
+- **Cresce.** A cada 4 entregas no baú da base principal, um bot novo entra na colônia, até o total de `MAX_BOTS`. Ele vai morar na principal ou no posto com menos gente; nenhuma base tem tamanho máximo.
+- **Se espalha em rede.** Quando sobra gente na principal, três bots partem de manhã com um baú na bagagem e fundam um posto a uns 160 blocos. Cada posto tem uma função só: comida, pedra ou madeira. Um dos moradores leva a produção para a principal e volta com comida. Quem passa fome busca nos baús das outras bases.
 - **Caça em grupo.** Quem vê o jogador marcado avisa os outros. De dois a quatro bots cercam, esperam a ordem e atacam juntos. Bot ferido recua, e a caça é cancelada quando sobram poucos, quando o alvo some ou quando anoitece.
 - **Aceita ordens.** Pelo painel, pelo terminal ou pelo chat do jogo, para um bot, um grupo ou todos. Veja [COMMANDS.md](COMMANDS.md).
 
@@ -58,7 +59,8 @@ npm start
 | `MC_HOST` | `localhost` | Endereço do servidor |
 | `MC_PORT` | `25565` | Porta |
 | `MC_VERSION` | `auto` | Versão do jogo; `auto` negocia com o servidor |
-| `BOT_COUNT` | `10` | Quantidade de bots |
+| `BOT_COUNT` | `10` | Quantidade de bots no começo |
+| `MAX_BOTS` | `20` | Até quantos a colônia cresce; cada um ocupa uns 180 MB de memória |
 | `BOT_USERNAME_PREFIX` | `SwarmBot` | Início do nome dos bots |
 | `BOT_SPAWN_DELAY_MS` | `15` | Intervalo entre as conexões |
 | `CONNECTION_MODE` | `direct` | `direct` ou `proxy` (SOCKS5) |
@@ -79,7 +81,7 @@ Com 6 bots num servidor vanilla 1.21.1 local, que juntos ocuparam cerca de 1,1 G
 
 - Não há testes automatizados: as verificações acima foram feitas rodando.
 - A colônia para na idade da pedra. Não funde ferro nem planta por conta própria.
-- Para se espalhar, a colônia precisa de pelo menos 6 bots: três ficam na primeira base e três seguem.
+- A principal precisa de pelo menos 6 bots para fundar o primeiro posto, e de mais um a cada posto que já existe.
 - A visão em 3D é simplificada: não mostra armadura, item na mão nem a luz da noite. De fora, a câmera pode começar dentro da terra se o bot estiver numa mina. O pacote dela ocupa uns 300 MB em `node_modules`.
 - Uma escavação grande (`quarry`) para ao anoitecer. O mesmo comando, de manhã, continua de onde parou.
 - Modo proxy e mais de 6 bots não foram testados nesta versão.

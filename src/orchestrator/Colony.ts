@@ -2,8 +2,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { SerializedVec3 } from '../ipc/messages';
 
+/** What an outpost gathers. The main base has no trade: it does a bit of everything. */
+export type Trade = 'food' | 'stone' | 'wood';
+const TRADES: Trade[] = ['food', 'stone', 'wood'];
+
 export interface Base {
   label: string;
+  trade?: Trade;
   center: SerializedVec3;
   /** False while the group that will found it is still on the way. */
   reached: boolean;
@@ -11,8 +16,11 @@ export interface Base {
   failures: number;
   /** Places already tried for this base that did not work out. */
   rejected: SerializedVec3[];
-  /** When the group arrived (ms since epoch). */
-  reachedAt?: number;
+  /**
+   * Trips to the chest not used yet. The main base uses them to take in a new
+   * bot; an outpost, to send a load to the main base.
+   */
+  deliveries?: number;
 }
 
 interface SavedColony {
@@ -23,10 +31,10 @@ interface SavedColony {
 /** How many leave together, and how many must stay behind. */
 export const PARTY_SIZE = 3;
 export const MIN_BASE_SIZE = 3;
-/** A smaller group than this does not go further out on its own. */
-export const MIN_MOVING_SIZE = 2;
-/** How long a group works at an outpost before the next one: they arrive one day and leave another. */
-const MIN_STAY_MS = 8 * 60_000;
+/** What has to reach the main base before it can take in one more bot. */
+export const DELIVERIES_PER_BOT = 4;
+/** What an outpost gathers before somebody takes it to the main base. */
+export const DELIVERIES_PER_LOAD = 3;
 /** Further than this, a bot is away from home and has to travel back. */
 export const HOME_RANGE = 110;
 
@@ -50,6 +58,9 @@ export class Colony {
   }
 
   list(): readonly Base[] { return this.bases; }
+
+  /** The first base, which all the outposts are linked to. */
+  main(): Base { return this.bases[0]; }
 
   /** Makes sure there is a first base, where the bots are. */
   settleFirst(position: SerializedVec3): void {
@@ -88,6 +99,7 @@ export class Colony {
     while (this.bases.some(b => b.label === `outpost-${number}`)) number++;
     const base: Base = {
       label: `outpost-${number}`,
+      trade: this.scarcestTrade(),
       center: this.chooseSpot(parent, []),
       reached: false,
       failures: 0,
@@ -99,22 +111,36 @@ export class Colony {
     return base;
   }
 
+  private scarcestTrade(): Trade {
+    const outpostsWith = (trade: Trade) => this.bases.filter(b => b.trade === trade).length;
+    return [...TRADES].sort((a, b) => outpostsWith(a) - outpostsWith(b))[0];
+  }
+
   /** The base is wherever the first one of the group managed to arrive. */
   arrive(base: Base, position: SerializedVec3): void {
     base.center = position;
     base.reached = true;
-    base.reachedAt = Date.now();
     base.failures = 0;
     this.save();
   }
 
-  /** The first base is kept for good. The people of an outpost go on to the next one. */
-  canBeLeft(base: Base): boolean {
-    return base !== this.bases[0] && Date.now() - (base.reachedAt ?? 0) > MIN_STAY_MS;
-  }
+  /** How many bots this colony had, counting the ones that came later. */
+  population(): number { return this.homes.size; }
+
+  hasHome(botId: string): boolean { return this.homes.has(botId); }
 
   moveTo(botId: string, base: Base): void {
     this.homes.set(botId, base.label);
+    this.save();
+  }
+
+  countDelivery(base: Base): void {
+    base.deliveries = (base.deliveries ?? 0) + 1;
+    this.save();
+  }
+
+  spendDeliveries(base: Base): void {
+    base.deliveries = 0;
     this.save();
   }
 
@@ -155,6 +181,8 @@ export class Colony {
       if (!fs.existsSync(PERSIST_FILE)) return;
       const saved = JSON.parse(fs.readFileSync(PERSIST_FILE, 'utf8')) as SavedColony;
       this.bases = saved.bases;
+      // Files from before outposts had a trade
+      for (const outpost of this.bases.slice(1)) outpost.trade ??= this.scarcestTrade();
       for (const [botId, label] of Object.entries(saved.homes)) this.homes.set(botId, label);
       console.log(`[Colony] Loaded ${this.bases.length} base(s) from colony.json`);
     } catch {

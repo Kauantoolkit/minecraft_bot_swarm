@@ -6,7 +6,9 @@ import { BotState } from '../../../domain/value-objects/BotState';
 import { createMovements, createScaffoldMovements } from '../physics/PhysicsPatch';
 import { isInventoryFull } from './StorageBehavior';
 import { collectDrops } from './drops';
-import { goTo, throwIfCancelled, waitForPeace } from './navigation';
+import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
+import { isSolid } from './placement';
+import { mineStep } from '../../../domain/value-objects/MineStairs';
 
 /** Called by mining loops when the inventory is full. Implementations deposit to a chest. */
 export type DepositFn = (bot: Bot) => Promise<void>;
@@ -91,6 +93,26 @@ function isBlockAccessible(mfBot: MineflayerBot, pos: Vec3 | null): boolean {
   }
 
   return false;
+}
+
+const MAX_STEPS = 300;
+/** Another staircase to try when one runs into water or lava, twice. The numbers in between are of other bots. */
+const SPARE_LANES = 2;
+const LANES_PER_BASE = 8;
+
+/** Lava or water next to it would come in, and what the colony built stays where it is. */
+function isDangerousToOpen(mfBot: MineflayerBot, cell: Vec3): boolean {
+  const isLiquid = (pos: Vec3) => ['water', 'lava'].includes(mfBot.blockAt(pos)?.name ?? '');
+  const sides = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  return sides.some(([x, y, z]) => isLiquid(cell.offset(x, y, z)))
+    || /chest|crafting_table|furnace|torch/.test(mfBot.blockAt(cell)?.name ?? '');
+}
+
+/** Tools break halfway through a task. Stone dug without a pickaxe drops nothing and wears out the sword. */
+function requireToolFor(mfBot: MineflayerBot, blockType: { name: string; harvestTools?: Record<string, boolean> }): void {
+  const { harvestTools } = blockType;
+  if (!harvestTools || mfBot.inventory.items().some(item => harvestTools[item.type])) return;
+  throw new Error(`No tool to mine ${blockType.name}`);
 }
 
 const MISSING_BLOCK_LOG_COOLDOWN_MS = 15_000;
@@ -220,6 +242,7 @@ export class MiningBehavior {
     const failedPositions = new Set<string>();
     while (collected < count && failedPositions.size < MAX_FAILED_TARGETS) {
       throwIfCancelled(mfBot);
+      requireToolFor(mfBot, blockType);
       if (onFull && isInventoryFull(mfBot)) {
         console.log(`[Mining] ${domainBot.username}: inventory full — depositing`);
         await onFull(domainBot);
@@ -292,6 +315,7 @@ export class MiningBehavior {
     const veinQueue: Vec3[] = [];
 
     const tryDigAt = async (pos: Vec3): Promise<boolean> => {
+      requireToolFor(mfBot, blockType);
       const mined = await this.safeDig(mfBot, domainBot.username, pos, blockName, mcData);
       if (!mined) return false;
 
@@ -343,6 +367,61 @@ export class MiningBehavior {
     if (collected === 0) {
       throw new Error(`No accessible "${blockName}" found within range`);
     }
+  }
+
+  /** Goes on with a staircase from where it was left, until `count` blocks are out. */
+  async digStairs(domainBot: Bot, base: Vec3, lane: number, count: number, onFull?: DepositFn): Promise<void> {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (!mfBot) return;
+
+    let current = lane;
+    let spareLanes = SPARE_LANES;
+    let dug = 0;
+    for (let index = 0; index < MAX_STEPS && dug < count; index++) {
+      const { feet, cells } = mineStep(base, current, index);
+      const above = index > 0 ? mineStep(base, current, index - 1).feet : null;
+      if (cells.some(cell => !mfBot.blockAt(cell)) && above) await this.standAt(mfBot, above, feet);
+      if (!cells.some(cell => isSolid(mfBot.blockAt(cell)))) continue;
+
+      if (cells.some(cell => isDangerousToOpen(mfBot, cell))) {
+        if (spareLanes-- === 0) throw new Error('No safe place for a mine');
+        current += LANES_PER_BASE;
+        index = -1;
+        continue;
+      }
+      if (onFull && isInventoryFull(mfBot)) await onFull(domainBot);
+      if (!await this.standAt(mfBot, above, feet)) throw new Error('Could not get to the mine');
+      for (const cell of cells) dug += await this.clearCell(mfBot, cell);
+      await collectDrops(mfBot, feet, 3);
+    }
+    console.log(`[Mining] ${domainBot.username}: ${dug} blocks out of the mine`);
+    if (dug === 0) throw new Error('Nothing left to dig in the mine');
+  }
+
+  /** On the step above, or wherever it can get to the next one while there is no step yet. */
+  private standAt(mfBot: MineflayerBot, above: Vec3 | null, next: Vec3): Promise<boolean> {
+    const hasFloor = above && isSolid(mfBot.blockAt(above.offset(0, -1, 0)));
+    const goal = hasFloor
+      ? new goals.GoalBlock(above.x, above.y, above.z)
+      : new goals.GoalNear(next.x, next.y + 1, next.z, 2);
+    return goTo(mfBot, goal, 30_000 + mfBot.entity.position.distanceTo(next) * 600);
+  }
+
+  /** More than once, because gravel falls into the hole. Returns how many blocks came out. */
+  private async clearCell(mfBot: MineflayerBot, cell: Vec3): Promise<number> {
+    let removed = 0;
+    while (removed < 10) {
+      await waitForPeace(mfBot);
+      const block = mfBot.blockAt(cell);
+      if (!block || !isSolid(block)) break;
+      requireToolFor(mfBot, block);
+      if (!mfBot.canDigBlock(block)) throw new Error(`Cannot reach ${block.name} in the mine`);
+      await this.autoEquipToolFor(mfBot, block);
+      await mfBot.dig(block, true);
+      removed++;
+      await sleep(150);
+    }
+    return removed;
   }
 
   /** Digs these blocks, skipping what is already empty. Returns the ones it could not dig. */

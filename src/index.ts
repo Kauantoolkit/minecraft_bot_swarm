@@ -59,7 +59,10 @@ async function main(): Promise<void> {
 
   // ── Orchestrator (autonomous colony brain) ────────────────────────────────
 
-  const orchestrator = new Orchestrator(adapter, repository, storage);
+  const orchestrator = new Orchestrator(adapter, repository, storage, {
+    limit: config.swarm.maxBots,
+    addBot: () => botManager.spawnMore(1),
+  });
   console.log('[Main] Orchestrator initialized with shared storage cache.');
 
   const webServer   = new WebServer(repository, controller, adapter, cmd => cmdListener.dispatch(cmd), config.web.port, orchestrator);
@@ -98,8 +101,10 @@ async function main(): Promise<void> {
   webServer.start();
   console.log('[Main] Web server start requested.');
 
-  // Spawn all bots (each gets its own Worker thread)
-  await botManager.spawnSwarm(config.swarm.botCount);
+  // Spawn all bots (each gets its own Worker thread), with the ones the colony got on its own
+  const grownTo = Math.min(orchestrator.savedPopulation(), config.swarm.maxBots);
+  const startingBots = Math.max(config.swarm.botCount, grownTo);
+  await botManager.spawnSwarm(startingBots);
   console.log('[Main] Swarm spawn completed.');
 
   // Attach in-game chat listeners (works via worker CHAT_MSG events)
@@ -114,7 +119,7 @@ async function main(): Promise<void> {
   cmdListener.startConsole();
   console.log('[Main] Console command listener started.');
 
-  console.log(`[Main] All ${config.swarm.botCount} bot(s) running in dedicated threads.`);
+  console.log(`[Main] All ${startingBots} bot(s) running in dedicated threads.`);
 }
 
 main().catch(err => {

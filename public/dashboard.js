@@ -7,13 +7,15 @@ const TASKS = {
   gear: 'Fazendo ferramentas',
   hunt: 'Buscando comida',
   chase: 'Na caça',
-  shelter: 'Abrigado da noite',
+  shelter: 'Procurando onde passar a noite',
   wander: 'Explorando por perto',
   travel: 'Em viagem',
   pack_chest: 'Preparando a mudança',
   mine: 'Minerando',
+  dig_mine: 'Cavando a escada da mina',
   collect_wood: 'Cortando madeira',
   deposit: 'Guardando no baú',
+  haul: 'Levando carga entre bases',
   build_storage: 'Montando o baú',
 };
 
@@ -88,9 +90,11 @@ const place = position => `${Math.floor(position.x)}, ${Math.floor(position.z)}`
 
 // ── Colony ──────────────────────────────────────────────────────────────────
 
-function baseTitle(label) {
-  if (label === 'base') return 'Base';
-  return label.replace(/^outpost-/, 'Posto ');
+const TRADES = { food: 'comida', stone: 'pedra', wood: 'madeira' };
+
+function baseTitle({ label, trade }) {
+  if (!trade) return 'Principal';
+  return `Posto ${label.replace(/^outpost-/, '')}, ${TRADES[trade]}`;
 }
 
 function showClock({ timeOfDay, bots }) {
@@ -109,6 +113,7 @@ function doing(bot) {
   const order = ORDERS[bot.mode.split(/[:+]/)[0]];
   if (bot.paused && order) return order;
   if (bot.paused || !autonomous) return bot.taskStatus === 'running' ? 'Terminando a tarefa' : 'Fora do automático';
+  if (bot.mode === 'sheltered') return 'Abrigado da noite';
   return TASKS[bot.task] ?? 'Decidindo o que fazer';
 }
 
@@ -124,7 +129,11 @@ function updateBase(section, base) {
   setText(title, base.title);
   const chests = base.chests.length ? plural(base.chests.length, 'baú', 'baús') : 'ainda sem baú';
   const people = base.bots.length ? plural(base.bots.length, 'bot', 'bots') : 'Ninguém mora aqui agora';
-  setText(summary, base.reached ? `${people}, ${chests}` : 'Grupo a caminho para fundar');
+  const missing = base.deliveriesToGrow;
+  let growth = '';
+  if (missing > 0) growth = `. ${missing === 1 ? 'Falta 1 entrega' : `Faltam ${missing} entregas`} para mais um bot`;
+  if (missing === 0) growth = '. Bot novo a caminho';
+  setText(summary, base.reached ? `${people}, ${chests}${growth}` : 'Grupo a caminho para fundar');
   syncList(list, base.bots, bot => bot.id, createBot, updateBot);
 }
 
@@ -267,7 +276,7 @@ function show(colony) {
   const bots = [...colony.bots].sort((a, b) => a.username.localeCompare(b.username, undefined, { numeric: true }));
   const bases = colony.bases.map((base, index) => ({
     ...base,
-    title: baseTitle(base.label),
+    title: baseTitle(base),
     color: DYES[index % DYES.length],
     bots: bots.filter(bot => bot.base === base.label),
   }));

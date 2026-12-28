@@ -65,6 +65,9 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
   // Swimming is slow and bots drown: only cross water when going around is much longer
   (movements as Movements & { liquidCost: number }).liquidCost = 6; // missing in the typings
   
+  // Walking around is better than leaving blocks behind, which also close the way back
+  (movements as Movements & { placeCost: number }).placeCost = 10;
+
   // 2. Garanta que o bot possa quebrar folhas para chegar no tronco
   movements.canDig = true;
 
@@ -141,9 +144,66 @@ export function fixVelocityPackets(mfBot: MineflayerBot): void {
   client.prependListener('spawn_entity', fill);
 }
 
+const JUMP_TIMEOUT_MS = 1_500;
+const PLACE_TIMEOUT_MS = 1_000;
+
+/**
+ * Climbing by placing blocks under the feet. The pathfinder places as soon as
+ * the bot leaves the ground, with its body still in the way: the server refuses,
+ * and the bot jumps in place for the 5 s mineflayer waits for an answer.
+ */
+function fixTowering(mfBot: MineflayerBot): void {
+  const place = mfBot.placeBlock.bind(mfBot);
+  mfBot.placeBlock = async (reference, face) => {
+    const spot = reference.position.plus(face);
+    const feet = mfBot.entity.position;
+    const isInTheWay = Math.abs(feet.x - spot.x - 0.5) < 0.8
+      && Math.abs(feet.z - spot.z - 0.5) < 0.8
+      && feet.y < spot.y + 1
+      && feet.y > spot.y - 1;
+    if (face.y !== 1 || !isInTheWay) return place(reference, face);
+
+    await mfBot.look(mfBot.entity.yaw, -Math.PI / 2, true);
+    try {
+      await jumpAbove(mfBot, spot.y + 1);
+    } finally {
+      mfBot.setControlState('jump', false); // one jump per block
+    }
+    const { _placeBlockWithOptions } = mfBot as unknown as {
+      _placeBlockWithOptions(reference: unknown, face: Vec3, options: object): Promise<void>;
+    };
+    const placing = _placeBlockWithOptions(reference, face, { swingArm: 'right', forceLook: 'ignore' });
+    await Promise.race([
+      placing,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Block refused')), PLACE_TIMEOUT_MS)),
+    ]);
+  };
+}
+
+/** Resolves near the top of a jump, once the server also knows the feet are above `height`. */
+function jumpAbove(mfBot: MineflayerBot, height: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let ticksAbove = 0;
+    const finish = (settle: () => void) => {
+      clearTimeout(timer);
+      mfBot.removeListener('physicsTick', onTick);
+      settle();
+    };
+    const onTick = () => {
+      ticksAbove = mfBot.entity.position.y >= height ? ticksAbove + 1 : 0;
+      // The position of a tick is only sent after this event
+      if (ticksAbove >= 2) finish(resolve);
+    };
+    const timer = setTimeout(() => finish(() => reject(new Error('No room to jump'))), JUMP_TIMEOUT_MS);
+    mfBot.on('physicsTick', onTick);
+    mfBot.setControlState('jump', true);
+  });
+}
+
 export function installPhysicsPatches(domainBot: Bot): void {
   const mfBot = domainBot.handle as MineflayerBot;
   if (!mfBot?.entity) return;
+  fixTowering(mfBot);
 
   const entity = mfBot.entity;
 

@@ -1,10 +1,11 @@
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { Bot } from '../domain/entities/Bot';
-import { TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
+import { NOTHING_TO_CARRY, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 
 export const DEFEND_RADIUS = 12;
+const SINGLE_PATH_RANGE = 48;
 
 /**
  * Per-worker task executor.
@@ -109,6 +110,7 @@ export class TaskRunner {
 
       case 'hunt':
         if (d.params.chestPos) {
+          await this.approach(toVec3(d.params.chestPos));
           const taken = await this.adapter.withdrawFood(this.bot, toVec3(d.params.chestPos), d.params.count);
           if (taken > 0) break;
         }
@@ -141,6 +143,10 @@ export class TaskRunner {
         break;
       }
 
+      case 'dig_mine':
+        await this.adapter.digStairs(this.bot, toVec3(d.params.base), d.params.lane, d.params.count);
+        break;
+
       case 'collect_wood': {
         const { count, chestPos } = d.params;
         const log = this.nearestLog();
@@ -150,8 +156,20 @@ export class TaskRunner {
       }
 
       case 'deposit':
+        await this.approach(toVec3(d.params.chestPos));
         await this.adapter.depositAll(this.bot, toVec3(d.params.chestPos));
         break;
+
+      case 'haul': {
+        const { cargo, required } = d.params;
+        const [pickup, dropoff] = [toVec3(d.params.pickup), toVec3(d.params.dropoff)];
+        await this.approach(pickup);
+        const loaded = await this.adapter.loadCargo(this.bot, pickup, cargo);
+        if (loaded === 0 && required) throw new Error(NOTHING_TO_CARRY);
+        await this.approach(dropoff);
+        await this.adapter.depositAll(this.bot, dropoff);
+        break;
+      }
 
       case 'guard': {
         const { x, y, z, radius } = d.params;
@@ -189,6 +207,14 @@ export class TaskRunner {
         }
         break;
       }
+    }
+  }
+
+  /** Chests of other bases are too far for a single path. */
+  private async approach(chest: Vec3): Promise<void> {
+    const { entity } = this.bot.handle as { entity: { position: Vec3 } };
+    if (entity.position.xzDistanceTo(chest) > SINGLE_PATH_RANGE) {
+      await this.adapter.travelTo(this.bot, chest, SINGLE_PATH_RANGE / 2);
     }
   }
 
