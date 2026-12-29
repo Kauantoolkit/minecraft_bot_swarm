@@ -56,8 +56,12 @@ const MAX_HUNT_DISTANCE = 480;
 const STONE_TRIP = 48;
 /** The first ones: tools for whoever dug it, and as much again for the base. */
 const FIRST_STONE_TRIP = 24;
-/** For the pickaxe, the axe and the sword. */
-const STONE_FOR_TOOLS = 8;
+/** For the pickaxe, the axe, the sword and the shovel. */
+const STONE_FOR_TOOLS = 9;
+/** Work outside, or that takes for ever without the right tool: first everybody gets the ones of stone. */
+const NEED_GEAR: ReadonlySet<GoalKey> = new Set<GoalKey>(['moat', 'traps', 'wall', 'food']);
+const HUNT_HEALTH = 16;
+const LAST_HUNT = 9_000;      // the animals can be far, and the night must not catch anybody there
 const TORCHES_LEFT = 4; // with fewer, it takes more before going down
 const PLUGS = 16; // earth or stone, for the caves the mine runs into
 const TORCHES_DOWN = 12; // enough for the staircase
@@ -1110,8 +1114,10 @@ export class Orchestrator {
       const others = this.busyAt(rec, base, other => this.goalOf.get(other.botId) === key).length;
       if (others >= workers) continue;
       if (key === 'pickaxe' && hasPickaxe(rec)) continue;
-      // With a pickaxe or bare hands a cow takes for ever, and far from home there are monsters too
-      if (key === 'food' && countWhere(rec.inventory, name => name.endsWith('_sword')) === 0) continue;
+      // With no stone to be had, a moat dug by hand is still better than none
+      const isGearComing = !this.setbacks.isResting(base.label, 'stone');
+      if (NEED_GEAR.has(key) && !hasStoneGear(rec.inventory) && (key === 'food' || isGearComing)) continue;
+      if (key === 'food' && (rec.health < HUNT_HEALTH || rec.timeOfDay > LAST_HUNT)) continue;
       if (key === 'outfit' && !this.isNextToOutfit(rec, members)) continue;
       const task = this.gatheringTask(key, rec, id, base) ?? taskForGoal(key, {
         id, label: base.label, site: this.siteOf(base), chests, chestPos: this.resolveChest(rec, base),
@@ -1144,7 +1150,9 @@ export class Orchestrator {
       return { id, type: 'collect_wood', params: { count: isFar ? FAR_WOOD : base.built?.includes('furnace') ? WOOD_TRIP : FIRST_WOOD_TRIP, forest: isFar || isBotFar ? forest : undefined } };
     }
     if (key === 'ore') return this.mineTask(rec, id, base, ORE_TRIP);
-    const stoneTrip = base.built?.includes('furnace') ? STONE_TRIP : FIRST_STONE_TRIP;
+    // On a long trip the chest stays empty, and the others go on waiting for their tools
+    const isEverybodyGeared = this.membersOf(base).every(member => hasStoneGear(member.inventory));
+    const stoneTrip = base.built?.includes('furnace') && isEverybodyGeared ? STONE_TRIP : FIRST_STONE_TRIP;
     return key === 'stone' ? this.mineTask(rec, id, base, stoneTrip) : null;
   }
 

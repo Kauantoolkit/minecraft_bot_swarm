@@ -52,7 +52,7 @@ export function countFood(items: CarriedItem[]): number {
 export function hasStoneGear(items: CarriedItem[]): boolean {
   const owns = (tool: string) =>
     items.some(i => i.name.endsWith(tool) && !i.name.startsWith('wooden_') && !i.name.startsWith('golden_'));
-  return owns('_pickaxe') && owns('_sword') && owns('_axe');
+  return owns('_pickaxe') && owns('_sword') && owns('_axe') && owns('_shovel');
 }
 
 /** What a bot wears and wields to fight, and the ingots each piece takes. What helps most comes first. */

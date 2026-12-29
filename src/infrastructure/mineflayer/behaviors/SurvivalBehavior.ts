@@ -27,6 +27,7 @@ const STONE_TOOLS: Array<{ itemName: string; stone: number; sticks: number }> = 
   { itemName: 'stone_sword', stone: 2, sticks: 1 },
   { itemName: 'stone_pickaxe', stone: 3, sticks: 2 },
   { itemName: 'stone_axe', stone: 3, sticks: 2 },
+  { itemName: 'stone_shovel', stone: 1, sticks: 2 }, // the moat is mostly earth
 ];
 const WOODEN_PICKAXE = { planks: 3, sticks: 2 };
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
