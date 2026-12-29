@@ -7,6 +7,7 @@ import { digInPeace, goTo, sleep } from './navigation';
 const PICKUP_RANGE = 1.2;
 /** Above the feet, out of reach without climbing. */
 const OVERHEAD = 1.9;
+const HAND_OVER_MS = 600;
 
 /** Digs the leaves or the log that keep an item up in a tree, so that it falls. */
 async function knockDown(mfBot: MineflayerBot, drop: Vec3): Promise<boolean> {
@@ -16,6 +17,12 @@ async function knockDown(mfBot: MineflayerBot, drop: Vec3): Promise<boolean> {
   await digInPeace(mfBot, support);
   await sleep(500);
   return true;
+}
+
+/** The server hands it over a moment after the bot is there. */
+async function waitUntilGone(mfBot: MineflayerBot, id: number): Promise<void> {
+  const until = Date.now() + HAND_OVER_MS;
+  while (mfBot.entities[id] && Date.now() < until) await sleep(50);
 }
 
 /** Walks over the items lying around a position, until none is left or time runs out. */
@@ -31,12 +38,15 @@ export async function collectDrops(mfBot: MineflayerBot, around: Vec3, radius = 
     if (!drop) return;
 
     if (await knockDown(mfBot, drop.position)) continue;
-    if (drop.position.distanceTo(mfBot.entity.position) > PICKUP_RANGE) {
-      const { x, y, z } = drop.position.floored();
-      const reached = await goTo(mfBot, new goals.GoalNear(x, y, z, 1), Math.min(3_000, deadline - Date.now()));
-      if (!reached) { unreachable.add(drop.id); continue; }
+    // Next to it is often enough and never a dead end; what is left there takes standing on it
+    for (const range of [1, 0]) {
+      if (!mfBot.entities[drop.id]) break;
+      if (drop.position.distanceTo(mfBot.entity.position) > PICKUP_RANGE || range === 0) {
+        const { x, y, z } = drop.position.floored();
+        if (!await goTo(mfBot, new goals.GoalNear(x, y, z, range), Math.min(3_000, deadline - Date.now()))) break;
+      }
+      await waitUntilGone(mfBot, drop.id);
     }
-    await sleep(350);
     if (mfBot.entities[drop.id]) unreachable.add(drop.id);
   }
 }
