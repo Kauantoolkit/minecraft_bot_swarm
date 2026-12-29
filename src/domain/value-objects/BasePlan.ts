@@ -95,6 +95,37 @@ export function watchPost(center: Vec3): Vec3 { return center.offset(WALL_RADIUS
 /** Where whoever jumps out over the moat lands: the ground across from a gate. */
 export function landingOf(gate: Vec3): Vec3 { return gate.offset(MOAT_WIDTH + 1, 0, 0); }
 
+/** How far out from where they land the way in has to stay clear. */
+const APPROACH = 3;
+const JUMP_ROOM = 3;
+
+/** Where nothing may ever stand: one block over a gate, and nobody gets in or out. */
+export function isEntrance({ center }: BaseSite, pos: Vec3): boolean {
+  const from = pos.minus(center);
+  const margin = from.x === WALL_RADIUS ? 0 : 1; // the wall goes on next to the gates
+  return from.x >= YARD_RADIUS && from.x <= GROUNDS_RADIUS + 1 + APPROACH
+    && from.z >= GATE_LANES[0] - margin && from.z <= GATE_LANES[1] + margin
+    && from.y >= 0 && from.y < JUMP_ROOM;
+}
+
+/** What has to be empty for the jump, from the gate to where the run starts outside. */
+export function entranceRoom(center: Vec3): Vec3[] {
+  const cells: Vec3[] = [];
+  for (let height = JUMP_ROOM - 1; height >= 0; height--) {
+    for (const z of GATE_LANES) for (let x = WALL_RADIUS; x <= GROUNDS_RADIUS + 2; x++) cells.push(center.offset(x, height, z));
+  }
+  return cells;
+}
+
+/** The ground they jump from and land on, on both sides, down to the bottom of the moat, from the bottom up. */
+export function entranceFloor(center: Vec3): Vec3[] {
+  const cells: Vec3[] = [];
+  for (let depth = MOAT_DEPTH; depth > 0; depth--) {
+    for (const x of [GROUNDS_RADIUS + 2, GROUNDS_RADIUS + 1, WALL_RADIUS]) for (const z of GATE_LANES) cells.push(center.offset(x, -depth, z));
+  }
+  return cells;
+}
+
 /** A running jump over the moat, between a gate and the ground across from it. */
 export function isMoatJump(center: Vec3, from: Vec3, dir: { x: number; z: number }): boolean {
   if (dir.z !== 0) return false;
@@ -402,6 +433,12 @@ function isInYard({ center }: BaseSite, pos: Vec3): boolean {
     && from.y >= -PROTECTED_DEPTH && from.y <= YARD_HEIGHT;
 }
 
+/** At any height: a bridge up there is a way in for everybody, and monsters appear on top of it. */
+function isOverBase({ center }: BaseSite, pos: Vec3): boolean {
+  const from = pos.minus(center);
+  return Math.max(Math.abs(from.x), Math.abs(from.z)) <= GROUNDS_RADIUS + 1 && from.y > YARD_HEIGHT;
+}
+
 /** The outer side of the moat: whoever fell in would dig a way out through it, and open one for the monsters. */
 function isMoatBank({ center }: BaseSite, pos: Vec3): boolean {
   const from = pos.minus(center);
@@ -413,5 +450,5 @@ export function mustNotBreak(site: BaseSite, pos: Vec3): boolean {
 }
 
 export function mustNotPlace(site: BaseSite, pos: Vec3): boolean {
-  return isInYard(site, pos) || isStairCell(site, pos);
+  return isInYard(site, pos) || isOverBase(site, pos) || isEntrance(site, pos) || isStairCell(site, pos);
 }

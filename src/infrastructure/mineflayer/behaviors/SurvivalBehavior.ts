@@ -3,7 +3,7 @@ import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { countFood, countWhere, isLog } from '../../../domain/value-objects/CarryPolicy';
-import { isKeptFree, siteNear } from '../sites';
+import { isKeptFree, isWayIn, siteNear } from '../sites';
 import { isNight } from '../../../domain/value-objects/DayCycle';
 import { AT_SEA } from '../../../ipc/messages';
 import { MetaStore } from '../BotMeta';
@@ -425,6 +425,7 @@ export class SurvivalBehavior {
 
   /** Puts a block in the cell, against any solid neighbour. */
   private async seal(mfBot: MineflayerBot, cell: Vec3): Promise<void> {
+    if (isWayIn(cell)) return; // it would shut everybody else out
     if (isSolid(mfBot.blockAt(cell))) return;
     const items = mfBot.inventory.items();
     const block = items.find(i => SEAL_BLOCKS.includes(i.name) || i.name.endsWith('_planks'))

@@ -1,7 +1,7 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import type { Block } from 'prismarine-block';
 import { Vec3 } from 'vec3';
-import { isBuiltGround, isKeptFree } from '../sites';
+import { isBuiltGround, isKeptFree, isWayIn } from '../sites';
 
 const REPLACEABLE = new Set(['air', 'cave_air', 'short_grass', 'grass', 'fern', 'dead_bush', 'snow']);
 
@@ -31,6 +31,7 @@ export const STEPS = [...FILLERS, 'sand', 'red_sand', 'gravel'];
 
 /** Closes a cell, with plain earth or stone unless told otherwise. Returns false when the bot has none or cannot reach. */
 export async function fillCell(mfBot: MineflayerBot, cell: Vec3, blocks = FILLERS): Promise<boolean> {
+  if (isWayIn(cell)) return false;
   for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
     const support = mfBot.blockAt(cell.offset(x, y, z));
     if (!support || !isSolid(support)) continue;

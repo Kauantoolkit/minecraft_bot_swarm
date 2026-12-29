@@ -33,6 +33,7 @@ import { breakFree } from './behaviors/breakFree';
 import { climbDownTree } from './behaviors/treetop';
 import { ChaseBehavior } from './behaviors/ChaseBehavior';
 import { WaterBehavior } from './behaviors/WaterBehavior';
+import { EntranceBehavior } from './behaviors/EntranceBehavior';
 import { FortBehavior } from './behaviors/FortBehavior';
 import { wearBestArmor } from './behaviors/armor';
 import { watchGates } from './behaviors/gates';
@@ -59,6 +60,7 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly miningBehavior    = new MiningBehavior();
   private readonly baseBehavior      = new BaseBehavior();
   private readonly fortBehavior      = new FortBehavior();
+  private readonly entranceBehavior  = new EntranceBehavior();
   private readonly storageBehavior: StorageBehavior;
   private readonly craftingBehavior  = new CraftingBehavior();
   private readonly survivalBehavior  = new SurvivalBehavior(
@@ -267,6 +269,10 @@ export class MineflayerAdapter implements IBotAdapter {
 
   collect(domainBot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void> {
     return this.miningBehavior.collect(domainBot, blockName, count, this.depositTo(chestPos));
+  }
+
+  mendEntrance(domainBot: Bot): Promise<void> {
+    return this.entranceBehavior.mend(domainBot);
   }
 
   missingInRoof(domainBot: Bot, site: BaseSite): number {

@@ -65,6 +65,11 @@ export class TaskRunner {
       this.adapter.startDefend(this.bot, DEFEND_RADIUS);
       this.adapter.stayOutdoors(this.bot, !UNDERGROUND_TASKS.has(descriptor.type));
       if (descriptor.type !== 'idle') await this.adapter.climbDownTree(this.bot);
+      // Whatever the task is, it goes through there or somebody else's does
+      await this.adapter.mendEntrance(this.bot).catch((err: Error) => {
+        if (err.message === 'cancelled') throw err;
+        console.warn(`[Tasks] ${this.bot.username}: entrance not mended: ${err.message}`);
+      });
       return this.execute(descriptor);
     });
   }

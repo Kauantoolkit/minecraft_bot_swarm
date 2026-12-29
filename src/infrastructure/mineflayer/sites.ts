@@ -1,6 +1,6 @@
 import { Vec3 } from 'vec3';
 import {
-  BaseSite, gateSpots, isAtEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isStairCell, landingOf, mustNotBreak, mustNotPlace, safeFooting,
+  BaseSite, gateSpots, isAtEntrance, isEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isStairCell, landingOf, mustNotBreak, mustNotPlace, safeFooting,
 } from '../../domain/value-objects/BasePlan';
 
 /** The bases of the colony, the same for every bot of this thread. */
@@ -20,6 +20,11 @@ export function gatesNear(pos: Vec3, range: number): Vec3[] {
 
 export function isGateSpot(pos: Vec3): boolean {
   return sites.some(site => gateSpots(site.center).some(spot => spot.equals(pos)));
+}
+
+/** On the way in, where no block is ever left, whatever for. */
+export function isWayIn(pos: Vec3): boolean {
+  return sites.some(site => isEntrance(site, pos));
 }
 
 export function isJumpOverMoat(from: Vec3, dir: { x: number; z: number }): boolean {

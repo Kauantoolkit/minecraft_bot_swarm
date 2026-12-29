@@ -1,7 +1,8 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { countWhere } from '../../../domain/value-objects/CarryPolicy';
-import { isBuiltGround } from '../sites';
+import { GROUNDS_RADIUS } from '../../../domain/value-objects/BasePlan';
+import { isBuiltGround, siteNear } from '../sites';
 import { SHOOTERS } from './constants';
 import { HARMFUL, surfaceAt } from './footwork';
 import { huntersAround } from './hunters';
@@ -16,6 +17,8 @@ const ROCK = /^(stone|cobblestone|deepslate|cobbled_deepslate|andesite|diorite|g
 const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)];
 
 const RANGE = 40;
+/** Nobody digs in next to a base: the holes and the earth left there end up in everybody's way. */
+const HOLES_FROM = GROUNDS_RADIUS + 6;
 /** To know which way to run, when there is nothing within range. */
 const FAR = 75;
 /** Every column near the bot, fewer further out. */
@@ -156,6 +159,7 @@ function secondsTo(mfBot: MineflayerBot, spot: Vec3): number | null {
 /** Where a hole can start: open above and away from the others. */
 function isOpenGround(mfBot: MineflayerBot, ground: Vec3): boolean {
   return !isBuiltGround(ground)
+    && !siteNear(ground, HOLES_FROM)
     && isSolid(mfBot.blockAt(ground))
     && isFree(mfBot.blockAt(ground.offset(0, 1, 0)))
     && isFree(mfBot.blockAt(ground.offset(0, 2, 0)))
