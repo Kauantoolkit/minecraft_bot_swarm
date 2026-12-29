@@ -16,6 +16,9 @@ const FLAT_RADIUS = GROUNDS_RADIUS + 1;
 const TREE_COST = 3;
 /** The moat with its steps, and the block it stands on. */
 const DIGGING_DEPTH = 7;
+/** A spawner works with somebody within 16 blocks, day and night. This far, nobody at the base or in its mine wakes it up. */
+const SPAWNER_RANGE = 34;
+const HAUNTED_COST = 2_000;
 const SMELT_MS = 10_000;
 const FIXTURES = /chest|crafting_table|furnace|torch/;
 
@@ -35,6 +38,7 @@ export class BaseBehavior {
       return column;
     };
 
+    const spawners = mfBot.findBlocks({ matching: mfBot.registry.blocksByName.spawner.id, maxDistance: SURVEY_RADIUS * 2, count: 16 });
     let best: { center: Vec3; cost: number } | null = null;
     for (let dx = -SURVEY_RADIUS; dx <= SURVEY_RADIUS; dx += SURVEY_STEP) {
       for (let dz = -SURVEY_RADIUS; dz <= SURVEY_RADIUS; dz += SURVEY_STEP) {
@@ -52,7 +56,8 @@ export class BaseBehavior {
         const level = area.map(c => c.y).sort((a, b) => a - b)[Math.floor(area.length / 2)];
         const work = area.reduce((sum, c) => sum + Math.abs(c.y - level) + (c.hasTree ? TREE_COST : 0) + c.hollows, 0);
         // In water or over a cliff it is the closest place there is
-        const cost = isExact ? Math.hypot(dx, dz) : work + Math.hypot(dx, dz) / 2;
+        const isHaunted = spawners.some(at => Math.hypot(at.x - x, at.y - level, at.z - z) < SPAWNER_RANGE);
+        const cost = isExact ? Math.hypot(dx, dz) : work + Math.hypot(dx, dz) / 2 + (isHaunted ? HAUNTED_COST : 0);
         if (!best || cost < best.cost) best = { center: new Vec3(x, level + 1, z), cost };
       }
     }
