@@ -4,7 +4,7 @@ import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { BaseSite, GROUNDS_RADIUS, isStairCell, YARD_HEIGHT, YARD_RADIUS } from '../../../domain/value-objects/BasePlan';
 import { MetaStore } from '../BotMeta';
-import { Ground, groundAt, isOutdoors } from '../surface';
+import { Ground, groundAt, hollowsUnder, isOutdoors } from '../surface';
 import { collectDrops } from './drops';
 import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { clearPlant, fillCell, isSolid } from './placement';
@@ -14,16 +14,21 @@ const SURVEY_RADIUS = SURVEY_STEP * 13; // so that the place itself is one of th
 /** Room for the yard, the wall, the moat and a way around them. */
 const FLAT_RADIUS = GROUNDS_RADIUS + 1;
 const TREE_COST = 3;
+/** The moat with its steps, and the block it stands on. */
+const DIGGING_DEPTH = 7;
 const SMELT_MS = 10_000;
 const FIXTURES = /chest|crafting_table|furnace|torch/;
+
+/** Ground where a base can be dug, and how much of it is missing because of caves. */
+interface Land extends Ground { hollows: number }
 
 /** Building a base: choosing the place, the yard, and what stands in it. */
 export class BaseBehavior {
   /** The flattest dry place around. Returns where the feet go in the middle of it. */
   survey(domainBot: Bot, near: Vec3, isExact: boolean, rejected: Vec3[]): Vec3 | null {
     const mfBot = this.require(domainBot);
-    const columns = new Map<string, Ground | null>();
-    const columnAt = (x: number, z: number): Ground | null => {
+    const columns = new Map<string, Land | null>();
+    const columnAt = (x: number, z: number): Land | null => {
       const key = `${x},${z}`;
       let column = columns.get(key);
       if (column === undefined) columns.set(key, column = this.landAt(mfBot, x, z));
@@ -35,7 +40,7 @@ export class BaseBehavior {
       for (let dz = -SURVEY_RADIUS; dz <= SURVEY_RADIUS; dz += SURVEY_STEP) {
         const [x, z] = [near.x + dx, near.z + dz];
         if (rejected.some(place => Math.hypot(place.x - x, place.z - z) < FLAT_RADIUS)) continue;
-        const area: Ground[] = [];
+        const area: Land[] = [];
         let isUsable = true;
         for (let ox = -FLAT_RADIUS; ox <= FLAT_RADIUS && isUsable; ox++) {
           for (let oz = -FLAT_RADIUS; oz <= FLAT_RADIUS && isUsable; oz++) {
@@ -45,7 +50,7 @@ export class BaseBehavior {
         }
         if (!isUsable) continue;
         const level = area.map(c => c.y).sort((a, b) => a - b)[Math.floor(area.length / 2)];
-        const work = area.reduce((sum, c) => sum + Math.abs(c.y - level) + (c.hasTree ? TREE_COST : 0), 0);
+        const work = area.reduce((sum, c) => sum + Math.abs(c.y - level) + (c.hasTree ? TREE_COST : 0) + c.hollows, 0);
         // In water or over a cliff it is the closest place there is
         const cost = isExact ? Math.hypot(dx, dz) : work + Math.hypot(dx, dz) / 2;
         if (!best || cost < best.cost) best = { center: new Vec3(x, level + 1, z), cost };
@@ -56,10 +61,12 @@ export class BaseBehavior {
     return best.center;
   }
 
-  /** Null for water, land not loaded or the bottom of a chasm. */
-  private landAt(mfBot: MineflayerBot, x: number, z: number): Ground | null {
+  /** Null for water, ice over it, land not loaded or the bottom of a chasm. */
+  private landAt(mfBot: MineflayerBot, x: number, z: number): Land | null {
     const ground = groundAt(mfBot, x, z);
-    return ground && !ground.isLiquid && isOutdoors(mfBot, new Vec3(x, ground.y, z), ground) ? ground : null;
+    if (!ground || ground.isLiquid || !isOutdoors(mfBot, new Vec3(x, ground.y, z), ground)) return null;
+    const hollows = hollowsUnder(mfBot, x, ground.y, z, DIGGING_DEPTH);
+    return hollows === null ? null : { ...ground, hollows };
   }
 
   /**

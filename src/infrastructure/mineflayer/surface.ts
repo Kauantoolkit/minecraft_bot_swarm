@@ -6,6 +6,8 @@ import { siteNear } from './sites';
 /** Part of a tree, which stands on the ground and is not the ground. */
 const TREE = /_(leaves|log|wood)$|mushroom|^bamboo/;
 const LIQUIDS = new Set(['water', 'lava', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'bubble_column']);
+/** Of lakes and icebergs. It holds a bot, and there is nothing to dig under it. */
+const ICE = /(^|_)ice$/;
 /** Below the sea there is only the bottom of ravines and caves open to the sky. */
 const LOWEST_LAND = 60;
 /** How deep a path may cut into the ground. */
@@ -49,6 +51,21 @@ export function groundAt(mfBot: MineflayerBot, x: number, z: number): Ground | n
     }
   }
   return null;
+}
+
+/**
+ * What there is to dig into under the ground: null when there is a lake, frozen
+ * or not, and otherwise how many of the blocks are missing because of a cave.
+ */
+export function hollowsUnder(mfBot: MineflayerBot, x: number, y: number, z: number, depth: number): number | null {
+  const { blocksByStateId } = mfBot.registry as unknown as Registry;
+  let hollows = 0;
+  for (let i = 0; i < depth; i++) {
+    const block = blocksByStateId[mfBot.world.getBlockStateId(new Vec3(x, y - i, z)) as unknown as number];
+    if (!block || LIQUIDS.has(block.name) || ICE.test(block.name)) return null;
+    if (block.boundingBox !== 'block') hollows++;
+  }
+  return hollows;
 }
 
 /** On the ground or above it, and not at the bottom of a chasm. */

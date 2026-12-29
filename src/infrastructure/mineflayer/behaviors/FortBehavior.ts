@@ -73,6 +73,10 @@ export class FortBehavior {
         await fillCell(mfBot, landingOf(column).offset(0, -1, 0));
       }
     }, TOLERATED);
+    // What is next to water was left alone, and too much of that is no moat
+    const left = columns.flatMap(column => moatColumnsBy(site, column).flatMap(moatCells))
+      .filter(cell => isSolid(mfBot.blockAt(cell)) && !isTrapdoor(mfBot.blockAt(cell)) && mfBot.blockAt(cell)!.name !== LADDER).length;
+    if (left > TOLERATED) throw new Error(`${left} blocks of the moat are held by water`);
     console.log(`[Base] ${domainBot.username}: the moat is dug`);
   }
 
