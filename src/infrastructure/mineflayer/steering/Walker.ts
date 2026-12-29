@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { Body, Keys, NO_RULES, Rules } from './Body';
 import type { Destination } from './destinations';
-import { Meeting, playOut, plugFor, Pursuer } from './foresight';
+import { Meeting, playOut, Plug, plugFor, Pursuer } from './foresight';
 import { cellsToClear, cellToFill, costNow, Move } from './moves';
 import { Path, Search } from './Search';
 import { Terrain } from './Terrain';
@@ -137,23 +137,23 @@ export class Walker {
     this.search.work(THINK_MS);
     const { result } = this.search;
     if (result === undefined) return;
-    if (!this.path || this.isRefreshing) {
-      const chosen = this.weigh(result);
-      if (chosen === undefined) return; // there may be a better way
+    const isWholeWay = !this.path || this.isRefreshing;
+    const chosen = this.weigh(result, isWholeWay ? null : this.path);
+    if (chosen === undefined) return; // there may be a better way
+    this.search = null;
+    if (isWholeWay) {
       this.isRefreshing = false;
-      this.search = null;
       this.path = chosen;
       this.plugTries = 0;
       this.index = 0;
       this.begin();
       return;
     }
-    this.search = null;
-    if (result) {
-      this.path.moves.push(...result.moves);
-      this.path.reaches = result.reaches;
+    if (chosen) {
+      this.path!.moves.push(...chosen.moves);
+      this.path!.reaches = chosen.reaches;
     } else {
-      this.path.reaches = true; // as far as anybody can get: at the end of it, it looks again
+      this.path!.reaches = true; // as far as anybody can get: at the end of it, it looks again
     }
   }
 
@@ -161,20 +161,24 @@ export class Walker {
    * Plays the way found out to the end, with the monsters coming after the bot.
    * If they get to it, looks for another one away from them, and in the end takes
    * the cheapest with its fights included. Undefined while it is still looking.
+   * The next stretch of a long way, after `walking`, is played from where the bot is now.
    */
-  private weigh(path: Path | null): Path | null | undefined {
+  private weigh(path: Path | null, walking: Path | null): Path | null | undefined {
     const { pursuers } = this.rules;
     if (pursuers.length === 0) return path;
-    const start = this.search!.start;
+    const { start } = this.search!;
     if (path) {
+      const from = walking ? this.feet() : start;
+      const moves = [...(walking ? this.ahead() : []), ...path.moves];
+      const pending = walking && this.pendingPlug();
       const terrain = this.bareTerrain();
       const ticksOf = (move: Move) => { const ticks = costNow(terrain, move); return ticks < Infinity ? ticks : move.cost; };
       const { x, y, z } = path.moves[path.moves.length - 1]?.to ?? start;
-      const ticks = path.moves.reduce((sum, move) => sum + ticksOf(move), 0) + (path.reaches ? 0 : this.destination!.estimate(x, y, z));
+      const ticks = moves.reduce((sum, move) => sum + ticksOf(move), 0) + (path.reaches ? 0 : this.destination!.estimate(x, y, z));
       const linger = path.reaches ? 0 : LINGER_TICKS;
-      const open = playOut(terrain, start, path.moves, ticksOf, pursuers, null, linger);
-      const plug = open && this.body.spareBlocks() >= PLUG_BLOCKS ? plugFor(terrain, path.moves) : null;
-      const closed = plug && playOut(terrain, start, path.moves, ticksOf, pursuers, plug, linger);
+      const open = playOut(terrain, from, moves, ticksOf, pursuers, pending, linger);
+      const plug = open && !walking && this.body.spareBlocks() >= PLUG_BLOCKS ? plugFor(terrain, path.moves) : null;
+      const closed = plug && playOut(terrain, from, moves, ticksOf, pursuers, plug, linger);
       const priceOf = (met: typeof open) => (met ? this.rules.priceOf(met) : 0);
       const isWorthClosing = !!plug && priceOf(closed) < priceOf(open);
       const total = ticks + (isWorthClosing ? priceOf(closed) : priceOf(open));
@@ -215,9 +219,13 @@ export class Walker {
   private meetingAhead(pursuers: readonly Pursuer[], linger = 0): Meeting | null {
     if (pursuers.length === 0) return null;
     const terrain = this.bareTerrain();
+    return playOut(terrain, this.feet(), this.ahead(), move => Math.min(costNow(terrain, move), move.cost), pursuers, this.pendingPlug(), linger);
+  }
+
+  /** Counting from the next move. */
+  private pendingPlug(): Plug | null {
     const { plug } = this.path!;
-    const ahead = plug && plug.after >= this.index ? { ...plug, after: plug.after - this.index } : undefined;
-    return playOut(terrain, this.feet(), this.ahead(), move => Math.min(costNow(terrain, move), move.cost), pursuers, ahead, linger);
+    return plug && plug.after >= this.index ? { ...plug, after: plug.after - this.index } : null;
   }
 
   private placeToPlanFrom(): Vec3 | null {
