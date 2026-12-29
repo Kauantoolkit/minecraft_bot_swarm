@@ -297,6 +297,9 @@ export class MiningBehavior {
         );
         break;
       }
+      // From one lonely tree to the next it ends up far from home, with everybody waiting for what it carries
+      const isWorthGoing = collected < count / 2 || block.position.distanceTo(mfBot.entity.position) < EASY_WOOD_RANGE;
+      if (isLog(blockName) && !isWorthGoing) break;
       if (blockName === 'stone' && lowest === -Infinity) lowest = block.position.y - 2;
       const mined = await this.safeDig(mfBot, domainBot.username, block.position, blockName);
       if (mined) {

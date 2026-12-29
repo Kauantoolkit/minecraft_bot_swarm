@@ -14,6 +14,11 @@ const SURVEY_RADIUS = SURVEY_STEP * 13; // so that the place itself is one of th
 /** Room for the yard, the wall, the moat and a way around them. */
 const FLAT_RADIUS = GROUNDS_RADIUS + 1;
 const TREE_COST = 3;
+/** The first tools, the table and the ladders take about this many trees. */
+const TREES_NEEDED = 6;
+const WOOD_RANGE = 16;
+/** For each block further than that: somebody walks it there and back for every load. */
+const WALK_COST = 1.5;
 /** The moat with its steps, and the block it stands on. */
 const DIGGING_DEPTH = 7;
 /** A spawner works with somebody within 16 blocks, day and night. This far, nobody at the base or in its mine wakes it up. */
@@ -39,7 +44,7 @@ export class BaseBehavior {
     };
 
     const spawners = mfBot.findBlocks({ matching: mfBot.registry.blocksByName.spawner.id, maxDistance: SURVEY_RADIUS * 2, count: 16 });
-    let best: { center: Vec3; cost: number } | null = null;
+    const places: Array<{ center: Vec3; cost: number }> = [];
     for (let dx = -SURVEY_RADIUS; dx <= SURVEY_RADIUS; dx += SURVEY_STEP) {
       for (let dz = -SURVEY_RADIUS; dz <= SURVEY_RADIUS; dz += SURVEY_STEP) {
         const [x, z] = [near.x + dx, near.z + dz];
@@ -58,9 +63,17 @@ export class BaseBehavior {
         // In water or over a cliff it is the closest place there is
         const isHaunted = spawners.some(at => Math.hypot(at.x - x, at.y - level, at.z - z) < SPAWNER_RANGE);
         const cost = isExact ? Math.hypot(dx, dz) : work + Math.hypot(dx, dz) / 2 + (isHaunted ? HAUNTED_COST : 0);
-        if (!best || cost < best.cost) best = { center: new Vec3(x, level + 1, z), cost };
+        places.push({ center: new Vec3(x, level + 1, z), cost });
       }
     }
+    // All of the land has been looked at by now, so the trees are known
+    const trees = [...columns].filter(([, column]) => column?.hasTree).map(([key]) => key.split(',').map(Number));
+    const farFromWood = ({ x, z }: Vec3): number => {
+      const distances = trees.map(([tx, tz]) => Math.hypot(tx - x, tz - z)).sort((a, b) => a - b);
+      return Math.max(0, (distances[TREES_NEEDED - 1] ?? SURVEY_RADIUS * 2) - WOOD_RANGE);
+    };
+    if (!isExact) for (const place of places) place.cost += farFromWood(place.center) * WALK_COST;
+    const best = places.reduce<{ center: Vec3; cost: number } | null>((a, b) => (a && a.cost <= b.cost ? a : b), null);
     if (!best) return null; // water all around
     console.log(`[Base] ${domainBot.username}: the base goes at ${best.center} (cost ${Math.round(best.cost)})`);
     return best.center;
