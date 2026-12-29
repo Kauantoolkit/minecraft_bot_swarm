@@ -12,6 +12,8 @@ const [EDGE, BANK, LEDGE, CHANNEL, WALL] = [11, 9, 8, 7, 6];
 const [LOWEST, HIGHEST, WALL_HEIGHT, LEDGE_FLOOR] = [-7, 6, 3, -4];
 const STONE = 'cobblestone';
 const O = new Vec3(0, 0, 0);
+/** The mine goes down from here, and at height 0 there would be nowhere to go. */
+const AT_SEA_LEVEL = new Vec3(0, 64, 0);
 const SIDE = new Map([['1,0', 'east'], ['-1,0', 'west'], ['0,1', 'south'], ['0,-1', 'north']]);
 const facing = ({ x, z }: Vec3) => SIDE.get(`${x},${z}`)!;
 
@@ -29,7 +31,7 @@ for (let x = -EDGE; x <= EDGE; x++) {
       for (let y = -1; y > LEDGE_FLOOR; y--) set(x, y, z, 'air');
       set(x, LEDGE_FLOOR, z, STONE);
     }
-    if (radius < WALL) set(x, -1, z, isStairCell({ center: O }, new Vec3(x, -1, z)) ? 'air' : STONE);
+    if (radius < WALL) set(x, -1, z, isStairCell({ center: AT_SEA_LEVEL }, AT_SEA_LEVEL.offset(x, -1, z)) ? 'air' : STONE);
   }
 }
 for (let x = -CHANNEL; x <= CHANNEL; x++) {

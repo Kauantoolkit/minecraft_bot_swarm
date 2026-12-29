@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vec3 } from 'vec3';
 import {
-  chestSpots, furnaceSpots, gateSpots, isInMoat, isInsideWall, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+  chestSpots, furnaceSpots, gateSpots, isInMoat, isInsideWall, mineLength, mineStep, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
 import { basePlan, judge, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
 import { springSpot } from '../src/domain/value-objects/Waterworks';
@@ -35,6 +35,20 @@ test('the moat of the schematic is the one bots stay out of', () => {
   for (const { at: cell, name } of plan.parts) {
     const isHole = isInMoat({ center: O }, cell);
     if (isHole) assert.match(name, /^(air|water|ladder)$|_trapdoor$/, `${cell} is ${name}`);
+  }
+});
+
+test('the builder never closes what the miner opens', () => {
+  for (const height of [50, 63, 64, 71, 90]) {
+    const center = new Vec3(10, height, -10);
+    for (const lane of [0, 1, 2, 3]) {
+      for (let index = 0; index < mineLength({ center }, lane); index++) {
+        for (const cell of mineStep({ center }, lane, index).cells) {
+          const wanted = plan.wantedAt(cell.minus(center))?.name ?? 'air';
+          assert.equal(wanted, 'air', `${cell.minus(center)} at height ${height}, lane ${lane}`);
+        }
+      }
+    }
   }
 });
 
