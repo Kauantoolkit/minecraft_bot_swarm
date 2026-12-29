@@ -12,6 +12,7 @@ import { taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
 import { BaseStatus, DEFENSES, goalsOf } from '../src/orchestrator/goals';
 import { isHeadUnderWater } from '../src/infrastructure/mineflayer/behaviors/BreathBehavior';
 import { inletsOf } from '../src/infrastructure/mineflayer/behaviors/sealing';
+import { Setbacks } from '../src/orchestrator/Setbacks';
 import { Mine, MineOwner } from '../src/orchestrator/Mine';
 import { Stock } from '../src/orchestrator/Stock';
 
@@ -145,7 +146,7 @@ test('nothing is built while nobody has seen the base', () => {
 test('nothing is asked for before what it stands on', () => {
   const work = { moat: { cells: 3, items: {} }, ladders: { cells: 3, items: { ladder: 3 } }, traps: { cells: 4, items: { oak_trapdoor: 4 } } };
   const asked = keys(base([{ name: 'oak_log', count: 64 }], { isClosed: true, work }));
-  assert.ok(asked.includes('moat') && !asked.includes('ladders') && !asked.includes('traps'));
+  assert.ok(asked.includes('moat') && asked.indexOf('ladders') < asked.indexOf('moat') && asked.includes('ladders') && !asked.includes('traps'));
 });
 
 test('whoever does not fit in the mine digs the channel while the wall waits for stone', () => {
@@ -176,7 +177,9 @@ test('the same stone is not promised to two bots', () => {
 
 test('what a creeper takes comes before any other work', () => {
   const work = { moat: { cells: 31, items: { cobblestone: 24 } }, traps: { cells: 4, items: { oak_trapdoor: 4 } } };
-  assert.deepEqual(keys(base([{ name: 'cobblestone', count: 200 }], { isClosed: true, work })).slice(0, 2), ['moat', 'traps']);
+  const first = (left: object) => keys(base([{ name: 'cobblestone', count: 200 }], { isClosed: true, work: left }))[0];
+  assert.equal(first(work), 'moat');
+  assert.equal(first({ traps: work.traps }), 'traps'); // they hang over it
 });
 
 test('no iron is spent on water before the base is closed', () => {
@@ -243,4 +246,18 @@ test('a head over running water is out of the water', () => {
   assert.ok(!at(3, 0.2));
   assert.ok(!at(0, 0.3));
   assert.ok(at(3, 0.2, true));
+});
+
+test('one bot that fails at everything stops nobody else', () => {
+  const setbacks = new Setbacks();
+  for (let i = 0; i < 5; i++) assert.ok(!setbacks.report('base', 'stone', 'bot_3', 8));
+  assert.ok(!setbacks.isResting('base', 'stone'));
+  assert.ok(setbacks.report('base', 'stone', 'bot_4', 8));
+  assert.ok(setbacks.isResting('base', 'stone'));
+});
+
+test('a yard on rock is filled with what comes out of the moat', () => {
+  const work = { yard: { cells: 43, items: { dirt: 43 } }, moat: { cells: 800, items: {} } };
+  assert.equal(build('yard', context([], work)), null);
+  assert.deepEqual(build('yard', context([], work, [{ name: 'wooden_pickaxe', count: 1 }]))?.stages, ['yard', 'moat']);
 });

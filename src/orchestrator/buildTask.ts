@@ -75,8 +75,10 @@ export function buildTask(ctx: GoalContext, stage: Stage): TaskDescriptor | null
   if (stoneTaken > 0) supplies.push(...stock.find(chests, name => name === 'cobblestone', stoneTaken));
 
   const itemsWanted = Object.values(work.items).reduce((sum, count) => sum + count, 0);
-  if (pieces === 0 && work.cells <= itemsWanted) return null; // nothing to dig either
-  // The earth out of the moat is what the holes of the yard are filled with
-  const stages: Stage[] = stage === 'yard' && !ctx.isIndoors ? ['yard', 'moat'] : [stage];
+  // What comes out of the moat is what the holes of the yard are filled with. Out of rock, only with a pickaxe
+  const takesFromMoat = stage === 'yard' && !ctx.isIndoors;
+  const canDigForIt = takesFromMoat && !!ctx.work.moat && carried(name => name.endsWith('_pickaxe')) > 0;
+  if (pieces === 0 && work.cells <= itemsWanted && !canDigForIt) return null; // nothing to dig either
+  const stages: Stage[] = takesFromMoat ? ['yard', 'moat'] : [stage];
   return { id: ctx.id, type: 'build', params: { site: ctx.site, stages, supplies, makes, isIndoors: ctx.isIndoors } };
 }

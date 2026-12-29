@@ -676,12 +676,12 @@ export class Orchestrator {
     if (error.includes('could not reach')) this.retryChestAt.set(key, Date.now() + CHEST_RETRY_MS);
   }
 
-  /** The second time the same work goes wrong, the plan changes: another place for the base, or something else for a while. */
+  /** When the same work goes wrong for two of them, the plan changes: another place for the base, or something else for a while. */
   private reportSetback(rec: BotRecord): void {
     const goal = this.goalOf.get(rec.botId);
     if (!goal) return;
     const base = this.baseOf(rec);
-    if (!this.setbacks.report(base.label, goal)) return;
+    if (!this.setbacks.report(base.label, goal, rec.botId, this.membersOf(base).length)) return;
     if (goal === 'yard' && !base.isChosen && this.chestsOf(base).length === 0) {
       console.warn(`[Orchestrator] ${base.label} does not work at (${base.center.x}, ${base.center.y}, ${base.center.z}): looking for another place`);
       this.setbacks.clear(base.label, goal);
@@ -804,14 +804,19 @@ export class Orchestrator {
    * of its mine. At night only with everything in the chest, as nobody goes out for it.
    */
   private gearTask(rec: BotRecord, id: string, base: Base, indoorsOnly = false): TaskDescriptor | null {
-    if (!this.isSettled(base) || hasStoneGear(rec.inventory)) return null;
+    if (hasStoneGear(rec.inventory)) return null;
+    const hasPickaxe = countWhere(rec.inventory, name => name.endsWith('_pickaxe')) > 0;
+    if (!this.isSettled(base)) {
+      // The first pickaxe waits for nothing: rock dug by hand leaves no block to level the yard with,
+      // and without a yard there would never be a table to make it at
+      const canMake = !hasPickaxe && !indoorsOnly && base.isPlanned && countWhere(rec.inventory, isLog) >= LOGS_FOR_TOOLS;
+      return canMake ? { id, type: 'gear', params: { supplies: [] } } : null;
+    }
     const isStone = (name: string) => name === 'cobblestone';
     const stoneShort = Math.max(0, STONE_FOR_TOOLS - countWhere(rec.inventory, isStone));
-    const hasPickaxe = countWhere(rec.inventory, name => name.endsWith('_pickaxe')) > 0;
     const storedStone = this.spare(base, isStone, stoneShort);
     const canUpgrade = storedStone.reduce((sum, { count }) => sum + count, 0) === stoneShort;
-    // Tools are made at the table of the base, from the wood in its chest. Until then there is
-    // work for bare hands: the yard, the table, the chest and the wood itself
+    // The others are made at the table of the base, from the wood in its chest
     const logs = this.spare(base, isLog, LOGS_FOR_TOOLS);
     const hasLogs = countWhere(rec.inventory, isLog) + logs.reduce((sum, { count }) => sum + count, 0) >= LOGS_FOR_TOOLS;
     const canStart = indoorsOnly ? canUpgrade && hasLogs : canUpgrade || (!hasPickaxe && hasLogs);

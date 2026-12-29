@@ -2,7 +2,7 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import type { Block } from 'prismarine-block';
 import { Vec3 } from 'vec3';
 import { FILLERS } from '../../../domain/value-objects/CarryPolicy';
-import { isBuiltGround, isKeptFree, isWayIn } from '../sites';
+import { isBuiltGround, isWayIn } from '../sites';
 
 const REPLACEABLE = new Set(['air', 'cave_air', 'short_grass', 'grass', 'fern', 'dead_bush', 'snow']);
 
@@ -62,7 +62,8 @@ function* spotsAround(mfBot: MineflayerBot, needsFreeTop: boolean): Generator<Ve
           const spot = feet.offset(dx, dy, dz);
           // The bot's hitbox can overlap a neighbour block when it is off-center
           if (spot.offset(0.5, 0, 0.5).xzDistanceTo(mfBot.entity.position) < 1) continue;
-          if (occupied.has(spot.toString()) || isKeptFree(spot)) continue;
+          // Not the gate or the stairs. Anywhere else in the base it can be: it goes back in the bag right after
+          if (occupied.has(spot.toString()) || isWayIn(spot)) continue;
           const current = mfBot.blockAt(spot);
           if (!(isFree(current) || isPlant(current)) || !isSolid(mfBot.blockAt(spot.offset(0, -1, 0)))) continue;
           if (needsFreeTop && !isFree(mfBot.blockAt(spot.offset(0, 1, 0)))) continue;

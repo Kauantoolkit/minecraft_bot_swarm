@@ -1,7 +1,10 @@
 import type { GoalKey } from './goals';
 
-/** The same thing going wrong this many times is not bad luck. */
-const MAX_TRIES = 2;
+/**
+ * The same work going wrong for this many bots is not bad luck. One that fails
+ * at everything is stuck somewhere, and says nothing about the work.
+ */
+const WITNESSES = 2;
 const REST_MS = 120_000;
 
 /**
@@ -9,24 +12,22 @@ const REST_MS = 120_000;
  * order over and over, to whoever is free, for as long as it keeps failing.
  */
 export class Setbacks {
-  private readonly tries = new Map<string, number>();
+  private readonly failed = new Map<string, Set<string>>();
   private readonly restingUntil = new Map<string, number>();
 
   /** Returns true when it is time to change the plan instead of trying again. */
-  report(base: string, goal: GoalKey): boolean {
+  report(base: string, goal: GoalKey, botId: string, members: number): boolean {
     const key = `${base}/${goal}`;
-    const tries = (this.tries.get(key) ?? 0) + 1;
-    if (tries < MAX_TRIES) {
-      this.tries.set(key, tries);
-      return false;
-    }
-    this.tries.delete(key);
+    const bots = (this.failed.get(key) ?? new Set<string>()).add(botId);
+    this.failed.set(key, bots);
+    if (bots.size < Math.min(WITNESSES, members)) return false;
+    this.failed.delete(key);
     this.restingUntil.set(key, Date.now() + REST_MS);
     return true;
   }
 
   clear(base: string, goal: GoalKey): void {
-    this.tries.delete(`${base}/${goal}`);
+    this.failed.delete(`${base}/${goal}`);
     this.restingUntil.delete(`${base}/${goal}`);
   }
 

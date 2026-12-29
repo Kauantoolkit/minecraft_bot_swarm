@@ -4,7 +4,7 @@ import { gunzipSync } from 'zlib';
 import { Vec3 } from 'vec3';
 
 /** In this order, because each one needs what comes before it. */
-export const STAGES = ['yard', 'workshop', 'storage', 'light', 'moat', 'ladders', 'wall', 'gate', 'roof', 'traps', 'waterworks', 'lining', 'water'] as const;
+export const STAGES = ['yard', 'workshop', 'storage', 'light', 'ladders', 'moat', 'wall', 'gate', 'roof', 'traps', 'waterworks', 'lining', 'water'] as const;
 export type Stage = typeof STAGES[number];
 
 /**
@@ -17,11 +17,11 @@ export function materialFor({ name, at }: Pick<Part, 'name' | 'at'>, stage: Stag
 
 /** What has to stand before a stage starts. */
 const AFTER: Partial<Record<Stage, Stage[]>> = {
-  ladders: ['moat'],
+  ladders: ['yard'], // from the edge, so whoever digs the moat or falls in it has a way out
   wall: ['moat'], // it stands on the strip the moat is dug from
   gate: ['wall'],
   roof: ['wall'],
-  traps: ['ladders'], // a trap nobody can leave catches bots too
+  traps: ['moat', 'ladders'], // a trap nobody can leave catches bots too
   waterworks: ['moat', 'ladders'],
   lining: ['moat', 'ladders', 'wall', 'roof'],
   water: ['moat', 'waterworks', 'lining'],

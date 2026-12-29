@@ -29,7 +29,7 @@ const CENTER_MS = 1_500;
 /** Clicking on these opens them. */
 const NO_SUPPORT = /chest|crafting_table|furnace|_fence_gate|_trapdoor|ladder|torch/;
 /** Stone first where the plan has stone: it is one cell less to change later. */
-const EARTH = ['cobblestone', 'dirt'];
+const EARTH = ['cobblestone', 'coarse_dirt', 'dirt'];
 const AROUND = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].map(([x, y, z]) => new Vec3(x, y, z));
 const FACING: Record<string, Vec3> = { east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0), south: new Vec3(0, 0, 1), north: new Vec3(0, 0, -1) };
 

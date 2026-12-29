@@ -30,7 +30,7 @@ export function isLog(name: string): boolean {
 }
 
 /** Earth and plain stone: what closes a hole and is worth nothing else. */
-export const FILLERS: readonly string[] = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite'];
+export const FILLERS: readonly string[] = ['dirt', 'coarse_dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite'];
 
 export function isFuel(name: string): boolean {
   return name === 'coal' || name === 'charcoal' || isLog(name);

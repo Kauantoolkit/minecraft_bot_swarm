@@ -37,7 +37,7 @@ export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'works
 /** Digging stone, which by hand takes for ever and drops nothing. */
 export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore', 'waterworks', 'lining']);
 /** What closes the base. While any of it is missing everybody in there is in danger. */
-export const DEFENSES: readonly Stage[] = ['yard', 'moat', 'ladders', 'wall', 'gate', 'roof', 'traps', 'light'];
+export const DEFENSES: readonly Stage[] = ['yard', 'ladders', 'moat', 'wall', 'gate', 'roof', 'traps', 'light'];
 /** With these up a night at home is better than one in a hole outside. The roof is work for that night. */
 export const ENCLOSURE: readonly Stage[] = ['yard', 'wall', 'gate', 'light'];
 /** Those that can be built from behind the wall. */
@@ -114,6 +114,7 @@ export function goalsOf(base: BaseStatus): Goal[] {
   want('food', Math.ceil(members / 4), hasFurnace && food < members * 2);
   want('wood', isLit ? 2 : 1, logs < 16);
   want('cook', 1, hasFurnace && hasFuel && stored(isRawFood) >= COOKED_AT_ONCE);
+  want('ladders', 1, logs >= 2);
   if (!isLit) {
     want('moat', 2, true);
     // With everybody at work and still a pair of hands left
@@ -126,8 +127,6 @@ export function goalsOf(base: BaseStatus): Goal[] {
   want('workshop', 1, hasFurnace && missing('workshop', 'furnace') > 0 && stone >= 32);
 
   want('moat', MAX_BUILDERS, true);
-  // Before the wall: until the ladders are there, nobody who falls in gets out
-  want('ladders', 1, logs >= 2);
   // What was dug is what the wall is made of, and it is gone in five minutes
   want('harvest', 1, !lacks('moat') && !lacks('ladders') && (base.litter >= LITTER || (base.isClosed && !base.isHarvested)));
   want('wall', 2, stone >= WALL_LOAD);

@@ -130,7 +130,7 @@ export class TaskRunner {
 
       case 'gear':
         // From a treetop there is no way to the table in sight, and it would spend the wood on another one
-        await this.adapter.travelTo(this.bot, toVec3(d.params.home), YARD_RADIUS);
+        if (d.params.home) await this.adapter.travelTo(this.bot, toVec3(d.params.home), YARD_RADIUS);
         await this.collectSupplies(d.params.supplies);
         if (d.params.forest && !this.adapter.seesWood(this.bot)) await this.approach(toVec3(d.params.forest));
         await this.adapter.gearUp(this.bot);
