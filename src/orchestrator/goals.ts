@@ -33,7 +33,7 @@ export interface BaseStatus {
 }
 
 /** Seconds of work at the yard with what is in the chest, and everybody gains from it. */
-export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'workshop', 'storage', 'light', 'torches', 'charcoal']);
+export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['ladders', 'yard', 'workshop', 'storage', 'light', 'torches', 'charcoal']);
 /** Digging stone, which by hand takes for ever and drops nothing. */
 export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore', 'waterworks', 'lining']);
 /** What closes the base. While any of it is missing everybody in there is in danger. */

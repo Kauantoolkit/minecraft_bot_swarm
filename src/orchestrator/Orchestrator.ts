@@ -59,7 +59,7 @@ const FIRST_STONE_TRIP = 24;
 /** For the pickaxe, the axe, the sword and the shovel. */
 const STONE_FOR_TOOLS = 9;
 /** Work outside, or that takes for ever without the right tool: first everybody gets the ones of stone. */
-const NEED_GEAR: ReadonlySet<GoalKey> = new Set<GoalKey>(['moat', 'ladders', 'traps', 'wall', 'food']);
+const NEED_GEAR: ReadonlySet<GoalKey> = new Set<GoalKey>(['moat', 'traps', 'wall', 'food']);
 const HUNT_HEALTH = 16;
 const LAST_HUNT = 9_000;      // the animals can be far, and the night must not catch anybody there
 const TORCHES_LEFT = 4; // with fewer, it takes more before going down
