@@ -150,6 +150,7 @@ function attachRuntimeListeners(mfBot: MineflayerBot): void {
   mfBot.on('death', () => {
     const { x, y, z } = mfBot.entity.position.floored();
     send({ type: 'DIED', position: { x, y, z } });
+    tasks.cancel(); // what it was doing is far away now, and its tools with it
   });
 
   // 'end' always follows 'kicked', and that is where the reconnection starts
@@ -419,7 +420,7 @@ port.on('message', (msg: MainToWorkerMsg) => {
 });
 
 process.on('uncaughtException', err => {
-  origError(`[BotWorker] uncaughtException: ${err.message}`);
+  origError(`[BotWorker] uncaughtException: ${err.stack}`);
   send({ type: 'ERROR', error: err.message });
   process.exit(1);
 });

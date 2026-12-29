@@ -6,6 +6,7 @@ import { isInDeepWater, runtimeOf } from './navigation';
 /** Out of 20. At this point there are still about 6 seconds of air left. */
 const LOW_AIR = 8;
 const SAFE_AIR = 16;
+const FULL_AIR = 20;
 const REPLAN_MS = 4_000;
 
 /**
@@ -58,6 +59,13 @@ export function watchBreath(mfBot: MineflayerBot): void {
     mfBot.pathfinder.setMovements(createMovements(mfBot));
     mfBot.pathfinder.setGoal(new goals.GoalNear(air.position.x, air.position.y, air.position.z, 1));
   };
+
+  // A new body has all its air, but the server never says so. Going up for air on dry
+  // land, a bot that had drowned would neither fight nor run until the next swim
+  mfBot.on('spawn', () => {
+    mfBot.oxygenLevel = FULL_AIR;
+    if (runtime.surfacing) finish();
+  });
 
   mfBot.on('physicsTick', () => {
     if (!mfBot.entity?.position || mfBot.health <= 0) {
