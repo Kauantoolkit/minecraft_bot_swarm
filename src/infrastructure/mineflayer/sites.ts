@@ -1,6 +1,6 @@
 import { Vec3 } from 'vec3';
 import {
-  BaseSite, gateSpots, isAtEntrance, isEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isStairCell, landingOf, mustNotBreak, mustNotPlace, safeFooting,
+  BaseSite, gateSpots, isAtEntrance, isEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isStairCell, isUnderYard, landingOf, mustNotBreak, mustNotPlace, safeFooting,
 } from '../../domain/value-objects/BasePlan';
 import { basePlan } from '../../domain/value-objects/Blueprint';
 
@@ -83,6 +83,11 @@ export function footingFor(pos: Vec3): Vec3 | null {
 export function isBuiltGround(pos: Vec3): boolean {
   return sites.some(site => mustNotBreak(site, pos)
     || (site.center.distanceTo(pos) < PLAN_RANGE && basePlan().isSolidAt(pos.minus(site.center))));
+}
+
+/** Shut in under the floor of a base, where everything around is part of it. */
+export function isBuried(pos: Vec3): boolean {
+  return sites.some(site => isUnderYard(site, pos));
 }
 
 export function isKeptFree(pos: Vec3): boolean {

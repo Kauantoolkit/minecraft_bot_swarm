@@ -7,6 +7,14 @@ import { Vec3 } from 'vec3';
 export const STAGES = ['yard', 'workshop', 'storage', 'light', 'moat', 'ladders', 'wall', 'gate', 'roof', 'traps', 'waterworks', 'lining', 'water'] as const;
 export type Stage = typeof STAGES[number];
 
+/**
+ * What a cell can be filled with. Under the ground earth holds just as well as
+ * stone, until there is stone to spare for the lining.
+ */
+export function materialFor({ name, at }: Pick<Part, 'name' | 'at'>, stage: Stage): string {
+  return name === 'cobblestone' && at.y < 0 && stage !== 'lining' ? 'dirt' : name;
+}
+
 /** What has to stand before a stage starts. */
 const AFTER: Partial<Record<Stage, Stage[]>> = {
   ladders: ['moat'],

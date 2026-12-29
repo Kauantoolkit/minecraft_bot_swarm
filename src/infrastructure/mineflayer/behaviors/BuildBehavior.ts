@@ -5,7 +5,7 @@ import type { Item } from 'prismarine-item';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import type { BaseSite } from '../../../domain/value-objects/BasePlan';
-import { basePlan, isReady, judge, Part, Stage, STAGES } from '../../../domain/value-objects/Blueprint';
+import { basePlan, isReady, judge, materialFor, Part, Stage, STAGES } from '../../../domain/value-objects/Blueprint';
 import type { Inspection } from '../../../ipc/messages';
 import { MetaStore } from '../BotMeta';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
@@ -28,8 +28,8 @@ const ANSWER_MS = 200;
 const CENTER_MS = 1_500;
 /** Clicking on these opens them. */
 const NO_SUPPORT = /chest|crafting_table|furnace|_fence_gate|_trapdoor|ladder|torch/;
-/** Fills what has to be dug out dry, and stands in for nothing else. */
-const PLUGS = ['dirt', 'cobblestone'];
+/** Stone first where the plan has stone: it is one cell less to change later. */
+const EARTH = ['cobblestone', 'dirt'];
 const AROUND = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].map(([x, y, z]) => new Vec3(x, y, z));
 const FACING: Record<string, Vec3> = { east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0), south: new Vec3(0, 0, 1), north: new Vec3(0, 0, -1) };
 
@@ -50,7 +50,7 @@ export class BuildBehavior {
     const work: Inspection['work'] = {};
     for (const flaw of found) {
       const stage = work[flaw.stage] ??= { cells: 0, items: {} };
-      const { name } = flaw.part;
+      const name = materialFor(flaw.part, flaw.stage);
       stage.cells++;
       if (name !== 'air' && actFor(flaw) !== 'open') stage.items[name] = (stage.items[name] ?? 0) + 1;
     }
@@ -142,17 +142,17 @@ export class BuildBehavior {
     return mfBot.blockAt(cell)?.stateId !== block.stateId;
   }
 
-  private async change(mfBot: MineflayerBot, { cell, part, block }: Flaw, act: Act, tool: Item | null): Promise<void> {
+  private async change(mfBot: MineflayerBot, { cell, part, block, stage }: Flaw, act: Act, tool: Item | null): Promise<void> {
     if (act === 'dig' || act === 'swap') {
       if (tool) await mfBot.equip(tool, 'hand');
       await mfBot.dig(block, true);
       // At once, or for the others it would be one more hole
-      if (act === 'swap') await put(mfBot, cell, part);
+      if (act === 'swap') await put(mfBot, cell, part, stage);
     } else if (act === 'open') {
       await mfBot.activateBlock(block);
       await sleep(ANSWER_MS);
     } else {
-      await put(mfBot, cell, act === 'plug' ? { ...part, name: 'dirt', properties: {} } : part);
+      await put(mfBot, cell, act === 'plug' ? { ...part, name: 'dirt', properties: {} } : part, stage);
     }
   }
 
@@ -202,12 +202,11 @@ function actFor({ part, block, stage }: Flaw): Act {
 
 function isInside({ at }: Part): boolean { return Math.max(Math.abs(at.x), Math.abs(at.z)) <= 6 && at.y >= -1; }
 
-function itemFor(mfBot: MineflayerBot, { name, at }: Part): Item | undefined {
+function itemFor(mfBot: MineflayerBot, part: Part, stage: Stage): Item | undefined {
   const items = mfBot.inventory.items();
-  // Under the ground earth holds just as well, until there is stone to spare
-  if (name === 'cobblestone' && at.y < 0) return items.find(item => item.name === name) ?? items.find(item => item.name === 'dirt');
+  const name = materialFor(part, stage);
   if (name === 'water') return items.find(item => item.name === 'water_bucket');
-  if (name === 'dirt') return PLUGS.map(plug => items.find(item => item.name === plug)).find(Boolean);
+  if (name === 'dirt') return (part.name === 'dirt' ? [...EARTH].reverse() : EARTH).map(plug => items.find(item => item.name === plug)).find(Boolean);
   const wood = /_(fence_gate|trapdoor)$/.exec(name)?.[0];
   return items.find(item => item.name === name || (wood && item.name.endsWith(wood) && !/iron|copper/.test(item.name)));
 }
@@ -216,14 +215,14 @@ function canDo(mfBot: MineflayerBot, flaw: Flaw): boolean {
   const { part, cell, block, stage } = flaw;
   switch (actFor(flaw)) {
     case 'open': return true;
-    case 'plug': return isStill(block) && !!itemFor(mfBot, { ...part, name: 'dirt' });
+    case 'plug': return isStill(block) && !!itemFor(mfBot, { ...part, name: 'dirt' }, stage);
     case 'swap':
     case 'dig': {
-      if (stage === 'lining' && itemFor(mfBot, part)?.name !== part.name) return false;
+      if (stage === 'lining' && !itemFor(mfBot, part, stage)) return false;
       if (!block.diggable) return false;
       return !AROUND.some(side => isLiquid(mfBot.blockAt(cell.plus(side))) && !isInTheWater(part, side));
     }
-    default: return !!itemFor(mfBot, part) && !!supportFor(mfBot, cell, part);
+    default: return !!itemFor(mfBot, part, stage) && !!supportFor(mfBot, cell, part);
   }
 }
 
@@ -249,8 +248,8 @@ function supportFor(mfBot: MineflayerBot, cell: Vec3, { name, properties }: Part
   return AROUND.find(side => (wrongSide === 0 || side.y !== wrongSide) && holds(side)) ?? null;
 }
 
-async function put(mfBot: MineflayerBot, cell: Vec3, part: Part): Promise<void> {
-  const item = itemFor(mfBot, part);
+async function put(mfBot: MineflayerBot, cell: Vec3, part: Part, stage: Stage): Promise<void> {
+  const item = itemFor(mfBot, part, stage);
   const side = supportFor(mfBot, cell, part);
   if (!item || !side) throw new Error('Nothing to place or to place it on');
   await mfBot.equip(item, 'hand');

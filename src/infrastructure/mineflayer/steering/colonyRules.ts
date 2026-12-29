@@ -4,7 +4,7 @@ import { landingOf } from '../../../domain/value-objects/BasePlan';
 import { HOSTILE_MOBS } from '../behaviors/constants';
 import { crossMoat } from '../behaviors/crossing';
 import { runtimeOf } from '../behaviors/navigation';
-import { gatesNear, isBuiltGround, isGateSpot, isKeptFree, isMoat, isNextToMoat } from '../sites';
+import { gatesNear, isBuiltGround, isBuried, isGateSpot, isKeptFree, isMoat, isNextToMoat } from '../sites';
 import { caveCheck } from '../surface';
 import type { Rules } from './Body';
 
@@ -25,12 +25,17 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
   const isInTheMoat = runtimeOf(mfBot).workingInMoat || (!!feet && isMoat(feet));
   // Shut trapdoors hold, and whoever stopped on one has to walk off it
   const isOverTheMoat = !!feet && isMoat(feet.offset(0, -1, 0));
+  // The floor closed over it: the way out is through what the colony built, and the next builder mends that
+  const isShutIn = !!feet && isBuried(feet);
   const mobs = Object.values(mfBot.entities).filter(({ name }) => HOSTILE_MOBS.has(name ?? '')).map(({ position }) => position.clone());
   const cactus = mfBot.registry.blocksByName.cactus?.id;
   const at = new Vec3(0, 0, 0);
   return {
     // What the colony built is walked on, never dug or filled in by somebody passing by
-    mayBreak: (x, y, z) => !isBuiltGround(new Vec3(x, y, z)),
+    mayBreak: (x, y, z) => {
+      const cell = new Vec3(x, y, z);
+      return !isBuiltGround(cell) || (isShutIn && isBuried(cell));
+    },
     mayPlace: (x, y, z) => {
       const cell = new Vec3(x, y, z);
       return !isKeptFree(cell) && !isMoat(cell);

@@ -74,6 +74,8 @@ const ON_THE_WAY: ReadonlySet<TaskDescriptor['type']> = new Set<TaskDescriptor['
 /** Deeper than any valley around the base. */
 const DEEP = 12;
 const HOME_RADIUS = 4;
+/** Failures of the walk to the material. */
+const WALK_FAILED = /^could not reach the chest|^No way up|^Could not get to the base/;
 const BASE_LOG_MS = 30_000;
 /** Below the base by this much, a bot in the mine is in its tunnel and not on the way up. */
 const MINE_DEPTH = 4;
@@ -235,9 +237,10 @@ export class Orchestrator {
         return; // the rest of the mine is fine
       }
       if (rec) rec.failCount++;
-      if (rec) this.reportSetback(rec);
-      // From a treetop nothing can be reached, and that says nothing about the chest
-      if (!this.progress.isStuck(botId)) this.reviewChest(error);
+      // Whoever cannot get in, or down from a treetop, says nothing about the work or about the chest: the others go on
+      const isLostOnTheWay = !!rec && WALK_FAILED.test(error) && !this.isInside(rec);
+      if (rec && !isLostOnTheWay) this.reportSetback(rec);
+      if (!isLostOnTheWay && !this.progress.isStuck(botId)) this.reviewChest(error);
       if (error === 'No animals nearby') this.reviewHunt(botId, false);
     });
 
@@ -1008,6 +1011,11 @@ export class Orchestrator {
   }
 
   private hasFurnace(): boolean { return !!this.seen?.furnaces.length; }
+
+  private isInside(rec: BotRecord): boolean {
+    const { center } = this.baseOf(rec);
+    return !!rec.position && isInsideWall(center, rec.position);
+  }
 
   /** Two at the same furnace would take out what the other one put in. */
   private freeFurnaces(base: Base): SerializedVec3[] {

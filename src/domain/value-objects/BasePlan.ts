@@ -362,6 +362,12 @@ function isMoatBank({ center }: BaseSite, pos: Vec3): boolean {
   return Math.max(Math.abs(from.x), Math.abs(from.z)) === GROUNDS_RADIUS + 1 && from.y < 0 && from.y >= -PROTECTED_DEPTH;
 }
 
+/** In the ground of the yard, and not in the mine: a crater somebody was in when the others closed the floor. */
+export function isUnderYard(site: BaseSite, pos: Vec3): boolean {
+  const from = pos.minus(site.center);
+  return Math.max(Math.abs(from.x), Math.abs(from.z)) <= YARD_RADIUS && from.y < 0 && from.y >= -PROTECTED_DEPTH && !isStairCell(site, pos);
+}
+
 export function mustNotBreak(site: BaseSite, pos: Vec3): boolean {
   return isInYard(site, pos) || isMoatBank(site, pos) || isInShaft(site, pos) || heightsOverStairs(site, pos).includes(-1);
 }

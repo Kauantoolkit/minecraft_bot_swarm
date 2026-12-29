@@ -4,7 +4,7 @@ import { Vec3 } from 'vec3';
 import {
   chestSpots, furnaceSpots, gateSpots, isInMoat, isInsideWall, mineLength, mineStep, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
-import { basePlan, judge, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
+import { basePlan, judge, materialFor, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
 import { springSpot } from '../src/domain/value-objects/Waterworks';
 import { countWhere } from '../src/domain/value-objects/CarryPolicy';
 import type { ItemSummary, StageWork } from '../src/ipc/messages';
@@ -143,8 +143,10 @@ test('builders take what a stage needs, and make it from what there is', () => {
   const traps = build('traps', context([{ name: 'spruce_log', count: 20 }], { traps: { cells: 4, items: { oak_trapdoor: 4 } } }));
   assert.deepEqual(traps?.makes, [{ itemName: 'spruce_trapdoor', count: 4 }]);
   const roof = build('roof', context([{ name: 'cobblestone', count: 10 }], { roof: { cells: 150, items: { cobblestone_slab: 150 } } }));
-  assert.deepEqual(roof?.makes, [{ itemName: 'cobblestone_slab', count: 20 }]);
-  assert.equal(roof?.supplies[0].count, 10);
+  assert.deepEqual(roof?.makes, [{ itemName: 'cobblestone_slab', count: 18 }]); // three stones make six
+  assert.equal(roof?.supplies[0].count, 9);
+  const trap = build('traps', context([{ name: 'spruce_log', count: 20 }], { traps: { cells: 1, items: { oak_trapdoor: 1 } } }));
+  assert.equal(trap?.supplies[0].count, 2); // even for a single one
 });
 
 test('nobody is sent to build with empty hands', () => {
@@ -152,6 +154,15 @@ test('nobody is sent to build with empty hands', () => {
   assert.equal(build('wall', context([], work)), null);
   assert.ok(build('wall', context([], work, [{ name: 'cobblestone', count: 12 }])));
   assert.ok(build('moat', context([], { moat: { cells: 90, items: { dirt: 10 } } }))); // there is still a lot to dig
+});
+
+test('earth is stone under the ground, and nothing in the wall', () => {
+  assert.equal(materialFor(plan.wantedAt(new Vec3(-9, -2, 0)) as Part, 'moat'), 'dirt');
+  assert.equal(materialFor(plan.wantedAt(new Vec3(-9, -2, 0)) as Part, 'lining'), 'cobblestone');
+  assert.equal(materialFor(plan.wantedAt(new Vec3(-6, 1, 0)) as Part, 'wall'), 'cobblestone');
+  const earth = [{ name: 'dirt', count: 64 }];
+  assert.equal(build('wall', context(earth, { wall: { cells: 40, items: { cobblestone: 40 } } }, earth)), null);
+  assert.ok(build('moat', context([], { moat: { cells: 40, items: { dirt: 40 } } }, earth)));
 });
 
 test('from the gate to the wall everything counts as home', () => {
