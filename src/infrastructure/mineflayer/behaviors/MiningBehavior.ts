@@ -133,6 +133,11 @@ function requireToolFor(mfBot: MineflayerBot, blockType: { name: string; harvest
   throw new Error(`No tool to mine ${blockType.name}`);
 }
 
+/** What is only in the way has to break, not to drop: gold or copper is no reason to end a gallery. */
+function requireToolToClear(mfBot: MineflayerBot, block: { name: string; harvestTools?: Record<string, boolean> }): void {
+  if (!mfBot.inventory.items().some(item => item.name.endsWith('_pickaxe'))) requireToolFor(mfBot, block);
+}
+
 /** Blocks spent on holes in one trip down. */
 const CAVERN = 24;
 const MISSING_BLOCK_LOG_COOLDOWN_MS = 15_000;
@@ -520,7 +525,7 @@ export class MiningBehavior {
       await waitForPeace(mfBot);
       const block = mfBot.blockAt(cell);
       if (!block || !isSolid(block)) break;
-      requireToolFor(mfBot, block);
+      requireToolToClear(mfBot, block);
       if (!mfBot.canDigBlock(block)) throw new Error(`Cannot reach ${block.name} in the mine`);
       await digInPeace(mfBot, block);
       removed++;
