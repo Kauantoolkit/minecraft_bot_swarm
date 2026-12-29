@@ -74,6 +74,7 @@ const ON_THE_WAY: ReadonlySet<TaskDescriptor['type']> = new Set<TaskDescriptor['
 /** Deeper than any valley around the base. */
 const DEEP = 12;
 const HOME_RADIUS = 4;
+const LEAK = /^Could not close (water|lava) off/;
 /** Failures of the walk to the material. */
 const WALK_FAILED = /^could not reach the chest|^No way up|^Could not get to the base/;
 const BASE_LOG_MS = 30_000;
@@ -231,7 +232,9 @@ export class Orchestrator {
         this.scoutHeadings.set(botId, this.scoutHeadingOf(botId) + SCOUT_TURN);
       }
       if (task?.type === 'scout' || error === NO_TREES) return; // the search goes on
-      if (rec && error === MINE_ENDED && task?.type === 'dig_mine') {
+      // A lake in front ends that gallery like its last block does. On the staircase it is in the way of everybody
+      const isFlooded = LEAK.test(error) && !!rec?.position && isAtBottom(this.baseOf(rec).center, rec.position);
+      if (rec && (error === MINE_ENDED || isFlooded) && task?.type === 'dig_mine') {
         const ended = this.endedLanes.get(rec.base!) ?? new Set<number>();
         this.endedLanes.set(rec.base!, ended.add(task.params.lane));
         return; // the rest of the mine is fine
