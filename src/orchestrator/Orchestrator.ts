@@ -74,6 +74,7 @@ const ON_THE_WAY: ReadonlySet<TaskDescriptor['type']> = new Set<TaskDescriptor['
 /** Deeper than any valley around the base. */
 const DEEP = 12;
 const HOME_RADIUS = 4;
+const WORN_OUT = /^No tool to mine/;
 const LEAK = /^Could not close (water|lava) off/;
 /** Failures of the walk to the material. */
 const WALK_FAILED = /^could not reach the chest|^No way up|^Could not get to the base/;
@@ -240,10 +241,10 @@ export class Orchestrator {
         return; // the rest of the mine is fine
       }
       if (rec) rec.failCount++;
-      // Whoever cannot get in, or down from a treetop, says nothing about the work or about the chest: the others go on
-      const isLostOnTheWay = !!rec && WALK_FAILED.test(error) && !this.isInside(rec);
-      if (rec && !isLostOnTheWay) this.reportSetback(rec);
-      if (!isLostOnTheWay && !this.progress.isStuck(botId)) this.reviewChest(error);
+      // Whoever cannot get in, or down from a treetop, or wore out its pickaxe, says nothing about the work or about the chest: the others go on
+      const isItsOwn = !!rec && (WORN_OUT.test(error) || (WALK_FAILED.test(error) && !this.isInside(rec)));
+      if (rec && !isItsOwn) this.reportSetback(rec);
+      if (!isItsOwn && !this.progress.isStuck(botId)) this.reviewChest(error);
       if (error === 'No animals nearby') this.reviewHunt(botId, false);
     });
 
