@@ -1110,6 +1110,8 @@ export class Orchestrator {
       const others = this.busyAt(rec, base, other => this.goalOf.get(other.botId) === key).length;
       if (others >= workers) continue;
       if (key === 'pickaxe' && hasPickaxe(rec)) continue;
+      // With a pickaxe or bare hands a cow takes for ever, and far from home there are monsters too
+      if (key === 'food' && countWhere(rec.inventory, name => name.endsWith('_sword')) === 0) continue;
       if (key === 'outfit' && !this.isNextToOutfit(rec, members)) continue;
       const task = this.gatheringTask(key, rec, id, base) ?? taskForGoal(key, {
         id, label: base.label, site: this.siteOf(base), chests, chestPos: this.resolveChest(rec, base),
