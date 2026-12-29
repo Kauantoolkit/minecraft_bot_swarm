@@ -7,6 +7,7 @@ import { createMovements } from '../physics/PhysicsPatch';
 import { isInventoryFull } from './StorageBehavior';
 import { collectDrops } from './drops';
 import { digInPeace, goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
+import { Progress } from './Progress';
 import { lightUp, shouldLight } from './lighting';
 import { isSolid } from './placement';
 import { cutOff, isLeaking, openingsAround, sealAround, shoreUp } from './sealing';
@@ -247,7 +248,7 @@ export class MiningBehavior {
 
   // ─── Public API ────────────────────────────────────────────────────────────
 
-  async collect(domainBot: Bot, blockName: string, count: number, onFull?: DepositFn, scaffold = false): Promise<void> {
+  async collect(domainBot: Bot, blockName: string, count: number, onFull?: DepositFn, progress = new Progress()): Promise<void> {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
 
@@ -264,7 +265,7 @@ export class MiningBehavior {
     domainBot.setState(BotState.MOVING);
     mfBot.pathfinder.setMovements(movementsFn(mfBot));
 
-    let collected = 0;
+    let collected = progress.gathered;
     // Always taking the nearest stone would dig a shaft that is slow to climb out of
     let lowest = -Infinity;
     const failedPositions = new Set<string>();
@@ -313,7 +314,7 @@ export class MiningBehavior {
       if (blockName === 'stone' && lowest === -Infinity) lowest = block.position.y - 2;
       const mined = await this.safeDig(mfBot, domainBot.username, block.position, blockName);
       if (mined) {
-        collected++;
+        progress.gathered = ++collected;
         console.log(`[Mining] ${domainBot.username}: ${blockName} ${collected}/${count}`);
         await escapeWaterIfNeeded(mfBot, domainBot.username);
         mfBot.pathfinder.setMovements(movementsFn(mfBot));
@@ -412,7 +413,7 @@ export class MiningBehavior {
   }
 
   /** Goes on with a staircase from where it was left, until `count` blocks are out. */
-  async digStairs(domainBot: Bot, site: BaseSite, lane: number, count: number): Promise<void> {
+  async digStairs(domainBot: Bot, site: BaseSite, lane: number, count: number, progress = new Progress()): Promise<void> {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (!mfBot) return;
 
@@ -424,7 +425,7 @@ export class MiningBehavior {
     const isOwn = (cell: Vec3) => isPlanned(cell) && (cell.y >= site.center.y || !isLeaking(mfBot, cell, isPlanned));
     // The first blocks out are earth, and what the base is waiting for is the stone
     const stone = () => mfBot.inventory.items().reduce((sum, i) => (i.name === 'cobblestone' ? sum + i.count : sum), 0);
-    const carried = stone();
+    const carried = stone() - progress.gathered;
     for (let index = 0; index < mineLength(site, lane) && stone() - carried < count && !isInventoryFull(mfBot); index++) {
       const { feet, cells } = mineStep(site, lane, index);
       const above = index > 0 ? mineStep(site, lane, index - 1).feet : null;
@@ -450,6 +451,7 @@ export class MiningBehavior {
         throw new Error(sealed >= CAVERN ? `Could not close cave off at (${feet.x}, ${feet.y}, ${feet.z})` : 'No blocks left to go on through the cave');
       }
       await collectDrops(mfBot, feet, 3);
+      progress.gathered = stone() - carried;
       await lightUp(mfBot);
       // On the way down the walls of the staircase stay whole: ore is for the tunnel, where the iron is
       if (isAtBottom(site, feet)) dug += await this.digOresAround(mfBot, domainBot.username, feet);

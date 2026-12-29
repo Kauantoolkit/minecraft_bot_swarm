@@ -7,6 +7,7 @@ import { GROUNDS_RADIUS } from '../../../domain/value-objects/BasePlan';
 import { MetaStore } from '../BotMeta';
 import { Ground, groundAt, hollowsUnder, isOutdoors } from '../surface';
 import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
+import type { Progress } from './Progress';
 
 const SURVEY_STEP = 3;
 const SURVEY_RADIUS = SURVEY_STEP * 13; // so that the place itself is one of those it looks at
@@ -88,10 +89,10 @@ export class BaseBehavior {
   }
 
   /** Smelts what the bot carries, in all the furnaces at the same time, and waits for it. */
-  async smelt(domainBot: Bot, loads: FurnaceLoad[], input: string, fuel: string): Promise<void> {
+  async smelt(domainBot: Bot, loads: FurnaceLoad[], input: string, fuel: string, progress: Progress): Promise<void> {
     const mfBot = this.require(domainBot);
     const idOf = (name: string) => mfBot.registry.itemsByName[name].id;
-    for (const { furnace: at, count, fuelCount } of loads) {
+    for (const [i, { furnace: at, count, fuelCount }] of loads.entries()) await progress.once(`load ${i}`, async () => {
       const furnace = await this.openFurnace(mfBot, at);
       try {
         // Left by somebody who had to go; what does not match would keep the new load out
@@ -103,8 +104,8 @@ export class BaseBehavior {
       } finally {
         furnace.close();
       }
-    }
-    for (const { furnace: at, count } of loads) {
+    });
+    for (const [i, { furnace: at, count }] of loads.entries()) await progress.once(`empty ${i}`, async () => {
       const furnace = await this.openFurnace(mfBot, at);
       try {
         const deadline = Date.now() + (count + 2) * SMELT_MS;
@@ -119,7 +120,7 @@ export class BaseBehavior {
       } finally {
         furnace.close();
       }
-    }
+    });
   }
 
   private async openFurnace(mfBot: MineflayerBot, at: { x: number; y: number; z: number }): Promise<Furnace> {

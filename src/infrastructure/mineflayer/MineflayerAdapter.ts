@@ -39,7 +39,8 @@ import { FortBehavior } from './behaviors/FortBehavior';
 import { wearBestArmor } from './behaviors/armor';
 import { watchGates } from './behaviors/gates';
 import { watchMoat } from './behaviors/moat';
-import { runtimeOf } from './behaviors/navigation';
+import { runtimeOf, waitForPeace } from './behaviors/navigation';
+import type { Progress } from './behaviors/Progress';
 import { Vec3 } from 'vec3';
 import type { IBotAdapter } from './IBotAdapter';
 
@@ -272,8 +273,8 @@ export class MineflayerAdapter implements IBotAdapter {
     this.defendBehavior.stop(domainBot);
   }
 
-  collect(domainBot: Bot, blockName: string, count: number, chestPos?: Vec3): Promise<void> {
-    return this.miningBehavior.collect(domainBot, blockName, count, this.depositTo(chestPos));
+  collect(domainBot: Bot, blockName: string, count: number, chestPos?: Vec3, progress?: Progress): Promise<void> {
+    return this.miningBehavior.collect(domainBot, blockName, count, this.depositTo(chestPos), progress);
   }
 
   /** The base compared with its plan, or null when part of it is out of sight. */
@@ -305,8 +306,8 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.fortBehavior.keepWatch(domainBot, site);
   }
 
-  digStairs(domainBot: Bot, site: BaseSite, lane: number, count: number): Promise<void> {
-    return this.miningBehavior.digStairs(domainBot, site, lane, count);
+  digStairs(domainBot: Bot, site: BaseSite, lane: number, count: number, progress: Progress): Promise<void> {
+    return this.miningBehavior.digStairs(domainBot, site, lane, count, progress);
   }
 
   // ── Building the base ─────────────────────────────────────────────────────
@@ -367,8 +368,8 @@ export class MineflayerAdapter implements IBotAdapter {
     if (mfBot) await wearBestArmor(mfBot);
   }
 
-  smelt(domainBot: Bot, loads: FurnaceLoad[], input: string, fuel: string): Promise<void> {
-    return this.baseBehavior.smelt(domainBot, loads, input, fuel);
+  smelt(domainBot: Bot, loads: FurnaceLoad[], input: string, fuel: string, progress: Progress): Promise<void> {
+    return this.baseBehavior.smelt(domainBot, loads, input, fuel, progress);
   }
 
   make(domainBot: Bot, itemName: string, count: number): Promise<void> {
@@ -522,5 +523,25 @@ export class MineflayerAdapter implements IBotAdapter {
   setCancelled(domainBot: Bot, cancelled: boolean): void {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (mfBot) runtimeOf(mfBot).cancelled = cancelled;
+  }
+
+  /** From here on, a fight makes the routine that is running let go of the bot, or only wait. */
+  setStartsOver(domainBot: Bot, startsOver: boolean): void {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (mfBot) Object.assign(runtimeOf(mfBot), { startsOver, interrupted: false });
+  }
+
+  /** Whether the routine let go because of a fight, and not because it was told to. */
+  wasInterrupted(domainBot: Bot): boolean {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (!mfBot) return false;
+    const { interrupted, cancelled } = runtimeOf(mfBot);
+    return interrupted && !cancelled;
+  }
+
+  /** Until nobody is after it. Throws if the task is cancelled meanwhile. */
+  async untilSafe(domainBot: Bot): Promise<void> {
+    const mfBot = domainBot.handle as MineflayerBot | null;
+    if (mfBot) await waitForPeace(mfBot);
   }
 }

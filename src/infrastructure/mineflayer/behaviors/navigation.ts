@@ -37,6 +37,10 @@ export interface BotRuntime {
     skip(): void;
   };
   cancelled: boolean;
+  /** The task it is on starts over after a fight, instead of going on from where it was. */
+  startsOver: boolean;
+  /** A fight took the bot from a task like that, which has to let go of it. */
+  interrupted: boolean;
   eatIfNeeded?: () => Promise<void>;
   replacePickaxe?: () => Promise<void>;
   wearArmor?: () => Promise<void>;
@@ -49,15 +53,17 @@ export function runtimeOf(mfBot: MineflayerBot): BotRuntime {
   if (!runtime) {
     runtime = {
       inCombat: false, isFighting: false, isDesperate: false, sheltered: false, surfacing: false, leavingMoat: false, workingInMoat: false,
-      crossing: false, hunting: false, cancelled: false,
+      crossing: false, hunting: false, cancelled: false, startsOver: false, interrupted: false,
     };
     runtimes.set(mfBot, runtime);
   }
   return runtime;
 }
 
+/** Interrupted counts too: the routine lets go all the same, and whoever runs the task knows which one it was. */
 export function throwIfCancelled(mfBot: MineflayerBot): void {
-  if (runtimeOf(mfBot).cancelled) throw new Error('cancelled');
+  const { cancelled, interrupted } = runtimeOf(mfBot);
+  if (cancelled || interrupted) throw new Error('cancelled');
 }
 
 export function sleep(ms: number): Promise<void> {
@@ -95,6 +101,7 @@ export async function digInPeace(mfBot: MineflayerBot, block: Block): Promise<vo
     try {
       return await mfBot.dig(now, true);
     } catch (err) {
+      throwIfCancelled(mfBot);
       if (!isTaken(runtimeOf(mfBot))) throw err;
     }
   }
@@ -171,7 +178,7 @@ function walkLeg(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs: number): Pro
     const onEnd = () => finish('cancelled');
     const timer = setTimeout(() => finish('timeout'), timeoutMs);
     const poll = setInterval(() => {
-      if (runtime.cancelled) finish('cancelled');
+      if (runtime.cancelled || runtime.interrupted) finish('cancelled');
       // The jump over the moat is part of the walk
       else if (runtime.inCombat || runtime.surfacing || runtime.leavingMoat) finish('interrupted');
     }, 100);

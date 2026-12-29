@@ -102,7 +102,10 @@ export class DefendBehavior {
       }
       if (state === 'idle' && next !== 'idle') {
         // Stone by hand takes seven seconds, and a zombie hits every one of them
-        if (!runtime.sheltered) mfBot.stopDigging();
+        if (!runtime.sheltered) {
+          mfBot.stopDigging();
+          runtime.interrupted = runtime.startsOver;
+        }
       }
       // Also after running away, or it gives up on a mob that it has only just turned to
       if (state !== 'attacking' && next === 'attacking') {

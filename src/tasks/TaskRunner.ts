@@ -2,6 +2,7 @@ import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapte
 import { Bot } from '../domain/entities/Bot';
 import { type BaseSite, YARD_RADIUS } from '../domain/value-objects/BasePlan';
 import { NO_TREES, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
+import { Progress } from '../infrastructure/mineflayer/behaviors/Progress';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 
@@ -10,6 +11,13 @@ const SINGLE_PATH_RANGE = 48;
 /** The mine, the moat and the ways out of trouble. Nothing else is worth going into a cave for. */
 const UNDERGROUND_TASKS = new Set<TaskDescriptor['type']>([
   'dig_mine', 'build', 'flood_moat', 'harvest_moat', 'keep_watch', 'shelter', 'break_free', 'chase',
+]);
+/**
+ * After a fight these are taken up again from the beginning: by then the block may be gone, or the way there.
+ * The others have the monsters as part of the task, or lose too much by starting over.
+ */
+const TASKS_TO_TAKE_UP_AGAIN = new Set<TaskDescriptor['type']>([
+  'gear', 'hunt', 'mine', 'collect_wood', 'dig_mine', 'build', 'outfit', 'make', 'smelt', 'deposit', 'travel', 'recover', 'inspect', 'scout',
 ]);
 
 /**
@@ -62,9 +70,32 @@ export class TaskRunner {
       // The operator may have turned it off, and no task should run without it
       this.adapter.startDefend(this.bot, DEFEND_RADIUS);
       this.adapter.stayOutdoors(this.bot, !UNDERGROUND_TASKS.has(descriptor.type));
-      if (descriptor.type !== 'idle') await this.adapter.climbDownTree(this.bot);
-      return this.execute(descriptor);
+      if (TASKS_TO_TAKE_UP_AGAIN.has(descriptor.type)) return this.keepAt(descriptor);
+      return this.attempt(descriptor, new Progress());
     });
+  }
+
+  /** Until it is done or cannot be done. A fight takes the bot from it, and once safe it looks at it as if it were new. */
+  private async keepAt(descriptor: TaskDescriptor): Promise<void> {
+    const progress = new Progress();
+    for (let fights = 0; ; fights++) {
+      await this.adapter.untilSafe(this.bot);
+      if (fights > 0) console.log(`[Tasks] ${this.bot.username}: safe, back to ${descriptor.type} (interrupted ${fights}x, ${progress.gathered} gathered)`);
+      this.adapter.setStartsOver(this.bot, true);
+      try {
+        return await this.attempt(descriptor, progress, fights > 0);
+      } catch (err) {
+        // Whatever it failed with, it was in the middle of a fight
+        if (!this.adapter.wasInterrupted(this.bot)) throw err;
+      } finally {
+        this.adapter.setStartsOver(this.bot, false);
+      }
+    }
+  }
+
+  private async attempt(descriptor: TaskDescriptor, progress: Progress, isAgain = false): Promise<void> {
+    if (descriptor.type !== 'idle') await this.adapter.climbDownTree(this.bot);
+    await this.execute(descriptor, progress, isAgain);
   }
 
   /** Runs an operator command with the bot to itself, after the current task lets go. */
@@ -108,21 +139,27 @@ export class TaskRunner {
   }
 
   /** From wherever the bot is, which can be far from the base. */
-  private async collectSupplies(supplies: Supply[]): Promise<void> {
-    if (supplies.length === 0) return;
-    await this.approach(toVec3(supplies[0].chestPos));
-    await this.adapter.fetch(this.bot, supplies);
+  private async collectSupplies(supplies: Supply[], progress: Progress): Promise<void> {
+    for (const [i, supply] of supplies.entries()) {
+      await progress.once(`fetch ${i}`, async () => {
+        await this.approach(toVec3(supply.chestPos));
+        await this.adapter.fetch(this.bot, [supply]);
+      });
+    }
   }
 
   /** The mine goes on even with fewer torches than planned. */
-  private async makeTorches(supplies: Supply[]): Promise<void> {
+  private async makeTorches(supplies: Supply[], progress: Progress): Promise<void> {
     if (supplies.length === 0) return;
-    await this.collectSupplies(supplies)
+    await this.collectSupplies(supplies, progress)
       .then(() => this.adapter.make(this.bot, 'torch', TORCHES_PER_TRIP))
-      .catch((err: Error) => console.warn(`[Tasks] ${this.bot.username}: fewer torches than planned: ${err.message}`));
+      .catch((err: Error) => {
+        if (err.message === 'cancelled') throw err;
+        console.warn(`[Tasks] ${this.bot.username}: fewer torches than planned: ${err.message}`);
+      });
   }
 
-  private async execute(d: TaskDescriptor): Promise<void> {
+  private async execute(d: TaskDescriptor, progress: Progress, isAgain: boolean): Promise<void> {
     switch (d.type) {
       case 'idle':
         await Promise.race([sleep(d.params.durationMs ?? 5000), this.cancellationToken()]);
@@ -131,7 +168,7 @@ export class TaskRunner {
       case 'gear':
         // From a treetop there is no way to the table in sight, and it would spend the wood on another one
         if (d.params.home) await this.adapter.travelTo(this.bot, toVec3(d.params.home), YARD_RADIUS);
-        await this.collectSupplies(d.params.supplies);
+        await this.collectSupplies(d.params.supplies, progress);
         if (d.params.forest && !this.adapter.seesWood(this.bot)) await this.approach(toVec3(d.params.forest));
         await this.adapter.gearUp(this.bot);
         break;
@@ -170,17 +207,17 @@ export class TaskRunner {
 
       case 'mine': {
         const { blockName, count, chestPos } = d.params;
-        await this.adapter.collect(this.bot, blockName, count, chestPos && toVec3(chestPos));
+        await this.adapter.collect(this.bot, blockName, count, chestPos && toVec3(chestPos), progress);
         break;
       }
 
       case 'dig_mine':
-        await this.makeTorches(d.params.supplies);
-        await this.adapter.digStairs(this.bot, toSite(d.params.site), d.params.lane, d.params.count);
+        await progress.once('torches', () => this.makeTorches(d.params.supplies, progress));
+        await this.adapter.digStairs(this.bot, toSite(d.params.site), d.params.lane, d.params.count, progress);
         break;
 
       case 'flood_moat':
-        await this.collectSupplies(d.params.supplies);
+        await this.collectSupplies(d.params.supplies, progress);
         await this.adapter.floodMoat(this.bot, toSite(d.params.site));
         break;
 
@@ -198,11 +235,12 @@ export class TaskRunner {
       case 'build': {
         const { stages, supplies, makes, isIndoors } = d.params;
         const site = toSite(d.params.site);
-        await this.collectSupplies(supplies);
-        for (const { itemName, count } of makes) await this.adapter.make(this.bot, itemName, count);
+        await this.collectSupplies(supplies, progress);
+        for (const { itemName, count } of makes) await progress.once(`make ${itemName}`, () => this.adapter.make(this.bot, itemName, count));
         const changed = await this.adapter.build(this.bot, site, stages, isIndoors);
         const seen = this.adapter.inspectBase(this.bot, site);
-        if (changed === 0 && stages.some(stage => seen?.work[stage])) throw new Error(`Nothing could be done about the ${stages.join(', ')}`);
+        // Starting over, what there was to do may have been done before the fight
+        if (changed === 0 && !isAgain && stages.some(stage => seen?.work[stage])) throw new Error(`Nothing could be done about the ${stages.join(', ')}`);
         break;
       }
 
@@ -224,11 +262,11 @@ export class TaskRunner {
         break;
 
       case 'outfit':
-        await this.collectSupplies(d.params.supplies);
-        for (const piece of d.params.pieces) {
+        await this.collectSupplies(d.params.supplies, progress);
+        for (const piece of d.params.pieces) await progress.once(`make ${piece}`, async () => {
           await this.adapter.make(this.bot, piece, 1);
           await this.adapter.wearArmor(this.bot);
-        }
+        });
         break;
 
       case 'inspect':
@@ -237,16 +275,16 @@ export class TaskRunner {
 
       case 'make': {
         const { itemName, count, supplies, chestPos } = d.params;
-        await this.adapter.fetch(this.bot, supplies);
-        await this.adapter.make(this.bot, itemName, count);
+        await this.collectSupplies(supplies, progress);
+        await progress.once('make', () => this.adapter.make(this.bot, itemName, count));
         if (chestPos) await this.adapter.depositAll(this.bot, toVec3(chestPos));
         break;
       }
 
       case 'smelt': {
         const { loads, input, fuel, chestPos } = d.params;
-        await this.adapter.fetch(this.bot, [...input, ...fuel]);
-        await this.adapter.smelt(this.bot, loads, input[0].itemName, fuel[0].itemName);
+        await this.collectSupplies([...input, ...fuel], progress);
+        await this.adapter.smelt(this.bot, loads, input[0].itemName, fuel[0].itemName, progress);
         await this.adapter.depositAll(this.bot, toVec3(chestPos));
         break;
       }
@@ -257,12 +295,17 @@ export class TaskRunner {
 
       case 'collect_wood': {
         const { count, chestPos, forest } = d.params;
+        // The fight came on the way to the chest
+        if (progress.gathered >= count) {
+          if (chestPos) await this.adapter.depositAll(this.bot, toVec3(chestPos));
+          break;
+        }
         if (forest) await this.approach(toVec3(forest));
         // Everybody splits up to look for trees, instead of each one walking in circles
         if (!this.adapter.seesWood(this.bot)) throw new Error(NO_TREES);
         await this.adapter.goToWood(this.bot);
         const log = await this.adapter.findWood(this.bot);
-        await this.adapter.collect(this.bot, log, count, chestPos && toVec3(chestPos));
+        await this.adapter.collect(this.bot, log, count, chestPos && toVec3(chestPos), progress);
         break;
       }
 
