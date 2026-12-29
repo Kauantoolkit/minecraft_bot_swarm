@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3';
 import { landingOf } from '../../../domain/value-objects/BasePlan';
 import { HOSTILE_MOBS } from '../behaviors/constants';
 import { crossMoat } from '../behaviors/crossing';
+import { runtimeOf } from '../behaviors/navigation';
 import { gatesNear, isBuiltGround, isGateSpot, isKeptFree, isMoat, isNextToMoat } from '../sites';
 import { caveCheck } from '../surface';
 import type { Rules } from './Body';
@@ -20,8 +21,8 @@ const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 export function colonyRules(mfBot: MineflayerBot): Rules {
   const feet = mfBot.entity?.position.floored();
   const isInCave = caveCheck(mfBot);
-  // Nobody goes down there, and whoever fell in has to be able to move
-  const isInTheMoat = !!feet && isMoat(feet);
+  // Nobody goes down there but to build it, and whoever fell in has to be able to move
+  const isInTheMoat = runtimeOf(mfBot).workingInMoat || (!!feet && isMoat(feet));
   // Shut trapdoors hold, and whoever stopped on one has to walk off it
   const isOverTheMoat = !!feet && isMoat(feet.offset(0, -1, 0));
   const mobs = Object.values(mfBot.entities).filter(({ name }) => HOSTILE_MOBS.has(name ?? '')).map(({ position }) => position.clone());

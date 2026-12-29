@@ -270,6 +270,9 @@ export class Walker {
         const isFast = Math.hypot(x, z) > (from.y - to.y > 1 ? 0.08 : 0.15);
         return this.body.press({ ...REST, forward: distance > 0.1 && (!isFast || !feet.equals(from)) });
       }
+      case 'scale': // straight at the wall: at an angle it slides off
+        this.body.look(Math.atan2(from.x - to.x, from.z - to.z), 0);
+        return this.body.press({ ...REST, forward: true });
       default:
         return this.body.press({ ...REST, forward: distance > 0.15, jump: kind === 'rise' });
     }
@@ -348,7 +351,7 @@ function belongsTo({ kind, from, to }: Move, feet: Vec3): boolean {
   if (feet.equals(from) || feet.equals(to)) return true;
   const isOver = (cell: Vec3) => feet.x === cell.x && feet.z === cell.z;
   switch (kind) {
-    case 'climb': case 'tower': case 'rise': case 'drop': case 'sink':
+    case 'climb': case 'tower': case 'rise': case 'drop': case 'sink': case 'scale':
       return (isOver(from) || isOver(to)) && feet.y >= Math.min(from.y, to.y) && feet.y <= Math.max(from.y, to.y) + 1;
     case 'diagonal':
       return feet.y === from.y && (feet.x === from.x || feet.x === to.x) && (feet.z === from.z || feet.z === to.z);

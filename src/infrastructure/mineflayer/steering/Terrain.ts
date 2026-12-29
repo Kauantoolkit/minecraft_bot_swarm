@@ -15,6 +15,7 @@ interface Matter {
   isReplaceable: boolean;
   isFixture: boolean;
   isDoor: boolean;
+  isLadder: boolean;
 }
 
 type BlockClass = {
@@ -32,7 +33,7 @@ const FIXTURE = /(chest|barrel|furnace|crafting_table|_bed|shulker_box|spawner)$
 
 const PASSAGE: Matter = {
   isOpen: true, isFloor: false, isWater: false, isStill: false, isLava: false,
-  isSlab: false, falls: false, isReplaceable: false, isFixture: true, isDoor: true,
+  isSlab: false, falls: false, isReplaceable: false, isFixture: true, isDoor: true, isLadder: false,
 };
 
 const matters = new Map<number, Matter>();
@@ -47,7 +48,7 @@ function describe(Block: BlockClass, state: number): Matter {
   const coversTop = shapes.some(([x1, , z1, x2, height, z2]) => height === top && x2 - x1 > 0.8 && z2 - z1 > 0.8);
   const isWater = ALWAYS_WET.test(name) || String(properties.waterlogged) === 'true';
   const matter: Matter = {
-    isOpen: top <= 0.1 && !HARMFUL.test(name) && name !== 'lava',
+    isOpen: (top <= 0.1 || name === 'ladder') && !HARMFUL.test(name) && name !== 'lava',
     isFloor: coversTop && top > 0.4 && top <= 1 && !HARMFUL_FLOOR.test(name),
     isWater,
     isStill: isWater && (name !== 'water' || Number(properties.level) === 0),
@@ -57,6 +58,7 @@ function describe(Block: BlockClass, state: number): Matter {
     isReplaceable: REPLACEABLE.test(name),
     isFixture: FIXTURE.test(name),
     isDoor: /_(fence_gate|trapdoor)$/.test(name),
+    isLadder: name === 'ladder',
   };
   matters.set(state, matter);
   return matter;
@@ -98,6 +100,7 @@ export class Terrain {
   }
 
   isGround(x: number, y: number, z: number): boolean { return !!this.at(x, y, z)?.isFloor; }
+  isLadder(x: number, y: number, z: number): boolean { return !!this.at(x, y, z)?.isLadder; }
   isSlab(x: number, y: number, z: number): boolean { return !!this.at(x, y, z)?.isSlab; }
 
   /**
