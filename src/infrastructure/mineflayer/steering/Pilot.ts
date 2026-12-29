@@ -49,6 +49,8 @@ export class Pilot {
   setMovements(gait: Gait): void { this.gait = gait; }
   isMoving(): boolean { return this.goal !== null && !!this.walker?.isMoving; }
   stop(): void { this.setGoal(null); }
+  /** Going somewhere, by a way where no monster gets to it. */
+  isClear(): boolean { return this.goal !== null && !!this.walker?.isClear(); }
 
   /** The tool that digs a block the fastest, or null for the bare hand. */
   bestHarvestTool(block: Block): Item | null { return this.body?.toolFor(block.stateId!) ?? null; }

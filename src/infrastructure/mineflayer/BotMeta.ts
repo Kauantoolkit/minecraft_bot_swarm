@@ -26,6 +26,7 @@ export interface BotMeta {
   defendListener?: () => void;
   defendRadius?: number;
   _defendDeathListener?: () => void;
+  _defendPathListener?: (result: { status: string }) => void;
 
   // ── Avoid ────────────────────────────────────────────────────────────────
   avoidListener?: () => void;

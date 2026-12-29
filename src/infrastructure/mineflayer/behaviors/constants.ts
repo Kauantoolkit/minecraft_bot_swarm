@@ -18,8 +18,8 @@ export const HOSTILE_MOBS = new Set([
  */
 export const AERIAL_MOBS = new Set(['phantom', 'ghast', 'blaze', 'bat', 'bee', 'vex']);
 
-/** Distance at which a creeper triggers flee behaviour. */
-export const CREEPER_FLEE_RADIUS = 7;
+/** Steps away at which a bot leaves a creeper. It takes the time to notice it, and then a second and a half to blow up. */
+export const CREEPER_FLEE_RADIUS = 12;
 
 /** They hurt from afar, so keeping a distance only helps them. */
 export const SHOOTERS = new Set(['skeleton', 'stray', 'bogged', 'pillager', 'witch']);

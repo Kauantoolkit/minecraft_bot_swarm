@@ -1,12 +1,17 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import { Entity } from 'prismarine-entity';
-import type { Meeting, Pursuer } from '../steering/foresight';
+import { Vec3 } from 'vec3';
+import { Ground, hasClearLine, Meeting, Pursuer, stepsTo } from '../steering/foresight';
 import { isMoat } from '../sites';
 import { AERIAL_MOBS, HOSTILE_MOBS, SHOOTERS } from './constants';
 import { hasWeapon } from './weapons';
 
+type Registry = { blocksByStateId: Record<number, { name: string; boundingBox: string }> };
+
 /** Monsters notice a player from about this far. */
 const NOTICE_RANGE = 35;
+/** Places to walk to from where the bot is. Any tunnel has less. */
+const OPEN_CELLS = 120;
 const MAX_PURSUERS = 8;
 const SHOT = 15;
 const TICKS_PER_BLOCK = 8;
@@ -48,6 +53,42 @@ export function pursuerFrom(mob: Entity): Pursuer {
     reach: name === 'creeper' ? CREEPER_REACH : 1,
     shot: SHOOTERS.has(name) ? SHOT : 0,
   };
+}
+
+/** The blocks around as they are, for somebody who can neither open a gate nor dig. */
+export function groundAround(mfBot: MineflayerBot): Ground {
+  const { blocksByStateId } = mfBot.registry as unknown as Registry;
+  const at = (x: number, y: number, z: number) =>
+    blocksByStateId[mfBot.world.getBlockStateId(new Vec3(x, y, z)) as unknown as number];
+  return {
+    isOpen: (x, y, z) => { const block = at(x, y, z); return block?.boundingBox === 'empty' && block.name !== 'lava'; },
+    isGround: (x, y, z) => at(x, y, z)?.boundingBox === 'block',
+  };
+}
+
+/** What surrounds a bot, for telling who can get to it. */
+export class Surroundings {
+  private readonly ground: Ground;
+  private readonly steps: Map<string, number>;
+
+  constructor(private readonly mfBot: MineflayerBot, range: number) {
+    this.ground = groundAround(mfBot);
+    this.steps = stepsTo(this.ground, mfBot.entity.position.floored(), range);
+  }
+
+  /** Steps a mob has to take to get to the bot, or Infinity when it cannot, or is further than the range. */
+  stepsFrom({ position }: Entity): number {
+    const { x, y, z } = position.floored();
+    // Half way up a jump, or down a step
+    return Math.min(...[0, -1, 1].map(up => this.steps.get(`${x},${y + up},${z}`) ?? Infinity));
+  }
+
+  isInLine({ position, height }: Entity): boolean {
+    return hasClearLine(this.ground, this.mfBot.entity.position.offset(0, 1.62, 0), position.offset(0, (height ?? 1.8) * 0.8, 0));
+  }
+
+  /** With room to run, and not in a tunnel. */
+  get isOpen(): boolean { return this.steps.size > OPEN_CELLS; }
 }
 
 /** How many of them at once a bot stands up to, as it is now. */

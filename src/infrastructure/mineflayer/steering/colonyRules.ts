@@ -26,6 +26,7 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
   const isShutIn = !!feet && isBuried(feet);
   const cactus = mfBot.registry.blocksByName.cactus?.id;
   const at = new Vec3(0, 0, 0);
+  const { isFighting, isDesperate } = runtimeOf(mfBot);
   return {
     // What the colony built is walked on, never dug or filled in by somebody passing by
     mayBreak: (x, y, z) => {
@@ -70,7 +71,7 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
     },
     leap: (from, to) => crossMoat(mfBot, from, to),
     // Whoever is fighting goes to them on purpose
-    pursuers: runtimeOf(mfBot).isFighting ? [] : pursuersAround(mfBot),
+    pursuers: isFighting || isDesperate ? [] : pursuersAround(mfBot),
     priceOf: meeting => priceOfMeeting(mfBot, meeting),
   };
 }

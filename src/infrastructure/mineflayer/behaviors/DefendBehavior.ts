@@ -8,20 +8,21 @@ import { createMovements } from '../physics/PhysicsPatch';
 import { moatTop } from '../../../domain/value-objects/BasePlan';
 import { entranceBefore, footingFor, isBehindWallFrom, isMoat, mineAround } from '../sites';
 import { isSolid } from './placement';
+import type { Pilot } from '../steering/Pilot';
 import { ts } from '../utils';
 import { HOSTILE_MOBS, AERIAL_MOBS, CREEPER_FLEE_RADIUS, SHOOTERS, SHOT_RANGE } from './constants';
 import { keepDistance, standStill, wayOut } from './footwork';
 import { huntersAround } from './hunters';
 import { runtimeOf } from './navigation';
-import { nearestHole } from './refuge';
+import { FLEE_HEALTH, pursuerFrom, pursuersAround, standsUpTo, Surroundings } from './threats';
+import { nearestHole, SEAL_BLOCKS } from './refuge';
 import { attackDelayMs, equipBestWeapon, hasWeapon } from './weapons';
 
+/** With nobody around. Being hurt does not wait for it. */
+const WATCH_EVERY_TICKS = 30;
 const SCAN_EVERY_TICKS = 5;
 const MELEE_RANGE = 3.2;
-const FLEE_HEALTH = 7;
 const FLEE_DISTANCE = 20;
-const KEEP_FLEEING_MS = 5_000;
-const CREEPER_SAFE_DIST = 14;
 /** How far a bot chases a mob from where the fight started. */
 const MAX_CHASE_DIST = 14;
 /** Without getting to it for this long, the mob is somewhere the bot cannot reach. */
@@ -30,11 +31,8 @@ const OUT_OF_REACH_MS = 8_000;
 const FOOTWORK_RANGE = 4.5;
 /** On the same ground, and not on a ledge above or in a hole below. */
 const SAME_LEVEL = 1.5;
-/** How many monsters one bot takes on with bare hands. It also beats two, but not without being hit. */
-const FISTS_AGAINST = 1;
-const SWORD_AGAINST = 2;
-const HURT_HEALTH = 14;
-const PACK_RANGE = 10;
+/** Steps away. The first one is not alone when the others are this close behind. */
+const PACK_RANGE = 20;
 /** Further than this, running home is a longer way than getting away. */
 const HOME_RANGE = 48;
 /** Further than it fights from: the second one arrives in the middle of the fight with the first. */
@@ -48,6 +46,10 @@ const UNARMED_MARGIN = 12;
 const FLEE_SIGHT = 32;
 const IGNORE_MS = 30_000;
 const HURT_MEMORY_MS = 3_000;
+/** With no way out it fights, and then looks again. */
+const CORNERED_MS = 10_000;
+const TICK_MS = 50;
+const CLOSING_BLOCKS = 2;
 
 type DefendState = 'idle' | 'fleeing' | 'attacking';
 
@@ -61,8 +63,8 @@ export class DefendBehavior {
    * Background self-defense. Runs alongside the current task and takes over the
    * pathfinder only while there is a threat (see `runtimeOf(bot).inCombat`).
    *
-   *   1. Creeper close by, or low health → flee
-   *   2. Visible hostile mob or enemy player within radius → fight
+   *   1. Creeper close by, or low health → get away from it, or fight if there is no way out
+   *   2. A mob with a way to the bot, or an enemy player in sight, within radius → fight
    *   3. Nothing → leave the task alone
    */
   start(domainBot: Bot, radius: number): void {
@@ -75,6 +77,7 @@ export class DefendBehavior {
     this.stop(domainBot);
 
     const runtime = runtimeOf(mfBot);
+    const steering = mfBot.pathfinder as unknown as Pilot;
     const ignoredUntil = new Map<number, number>();
 
     let state: DefendState = 'idle';
@@ -87,7 +90,9 @@ export class DefendBehavior {
     let nextSwingAt = 0;
     let nextFleeAt = 0;
     let refugeTriedFrom: Vec3 | null = null;
-    let threatSeenAt = 0;
+    let corneredUntil = 0;
+    /** Ways to get away that turned out not to be there. */
+    let triedExits = 0;
     let scanTick = 0;
 
     const enter = (next: DefendState, mob: Entity | null): void => {
@@ -112,6 +117,7 @@ export class DefendBehavior {
       threatId = mob?.id ?? null;
       runtime.inCombat = next !== 'idle' && !runtime.sheltered;
       runtime.isFighting = next === 'attacking';
+      if (next !== 'fleeing') runtime.isDesperate = false;
     };
 
     const backToIdle = (): void => {
@@ -140,8 +146,8 @@ export class DefendBehavior {
       mfBot.attack(mob);
     };
 
-    const fleeFrom = (mob: Entity): void => {
-      if (Date.now() < nextFleeAt) return;
+    const fleeFrom = (mob: Entity, isOpen: boolean): void => {
+      if (Date.now() < nextFleeAt || (triedExits === 0 && steering.isClear())) return;
       nextFleeAt = Date.now() + 2000;
       const own = mfBot.entity.position;
       if (refugeTriedFrom && own.distanceTo(refugeTriedFrom) < 2) runtime.refuge?.skip();
@@ -150,25 +156,41 @@ export class DefendBehavior {
       mfBot.pathfinder.setMovements(movements);
 
       // Out of the mine by the stairs: any other way out of there is into the caves
+      const exits: goals.Goal[] = [];
       const mine = mineAround(own.floored());
       if (mine && mob.position.y <= own.y + SAME_LEVEL) {
         const { x, y, z } = mine.center;
-        return mfBot.pathfinder.setGoal(new goals.GoalNear(x, y, z, 3));
+        exits.push(new goals.GoalNear(x, y, z, 3));
       }
 
       // Nothing on foot crosses the moat, so home is safer than running around the countryside
       const home = entranceBefore(own, huntersAround(mfBot, FLEE_SIGHT).map(e => e.position), HOME_RANGE);
       if (home && isMoatDug(mfBot, home.center)) {
         const { x, y, z } = home.center;
-        return mfBot.pathfinder.setGoal(new goals.GoalNear(x, y, z, 3));
+        exits.push(new goals.GoalNear(x, y, z, 3));
       }
 
       const refuge = runtime.refuge?.pick() ?? null;
       refugeTriedFrom = refuge && own.clone();
-      if (refuge) return mfBot.pathfinder.setGoal(new goals.GoalBlock(refuge.x, refuge.y, refuge.z));
+      if (refuge) exits.push(new goals.GoalBlock(refuge.x, refuge.y, refuge.z));
       const others = huntersAround(mfBot, FLEE_SIGHT).map(e => e.position);
       const to = wayOut(mfBot, [mob.position, ...others], FLEE_DISTANCE, runtime.refuge ? nearestHole(mfBot) : null);
-      mfBot.pathfinder.setGoal(new goals.GoalNearXZ(to.x, to.z, 4));
+      const away = new goals.GoalNearXZ(to.x, to.z, 4);
+      exits.push(away);
+      if (canCloseItselfIn(mfBot)) exits.push(new GoalInsideRock(mfBot));
+      runtime.isDesperate = triedExits >= exits.length;
+      if (!runtime.isDesperate) return mfBot.pathfinder.setGoal(exits[triedExits]);
+      triedExits = 0;
+      // Out in the open running is still better than standing there. In a tunnel they come one by one
+      if (isOpen) return mfBot.pathfinder.setGoal(away);
+      corneredUntil = Date.now() + CORNERED_MS;
+      runtime.isDesperate = false;
+    };
+
+    const onPathUpdate = ({ status }: { status: string }): void => {
+      if (state !== 'fleeing' || status !== 'noPath') return;
+      triedExits++;
+      nextFleeAt = 0;
     };
 
     const isThreat = (e: Entity): boolean => {
@@ -186,11 +208,23 @@ export class DefendBehavior {
       // starts to run it only stops well out of reach
       const isFleeing = state === 'fleeing';
       const margin = isFleeing ? FLEE_MARGIN : 0;
-      const creeperRange = isFleeing ? CREEPER_SAFE_DIST : CREEPER_FLEE_RADIUS;
+      const creeperRange = CREEPER_FLEE_RADIUS + margin;
       const isShotAt = isFleeing || now - hurtAt < HURT_MEMORY_MS || !hasWeapon(mfBot);
       const shooterRange = (isShotAt ? SHOT_RANGE : radius) + margin;
       const crowdMargin = isFleeing && !hasWeapon(mfBot) ? UNARMED_MARGIN : margin;
       const reach = radius + crowdMargin;
+      const around = new Surroundings(mfBot, Math.max(reach, PACK_RANGE + margin));
+      const company = pursuersAround(mfBot).filter(({ id }) => around.stepsFrom(mfBot.entities[id]) <= PACK_RANGE + margin).length;
+      // It takes time to get away from a group, or to close itself in
+      const groupReach = company > standsUpTo(mfBot) ? Math.max(reach, PACK_RANGE + margin) : reach;
+      const isShooter = (e: Entity) => SHOOTERS.has(e.name ?? '');
+      // On foot only who has a way to the bot. Behind a wall, in the next cave, there are always some
+      const canGetToIt = (e: Entity): boolean => {
+        if (e.type === 'player' || AERIAL_MOBS.has(e.name ?? '')) return canSee(mfBot, e);
+        // An arrow may be all there is to notice it by
+        if (isShooter(e) && (now - hurtAt < HURT_MEMORY_MS || around.isInLine(e))) return true;
+        return around.stepsFrom(e) <= (e.name === 'creeper' ? creeperRange : groupReach);
+      };
       // Whatever is hitting the bot is a threat, seen or not, ignored before or not
       const isHitting = (e: Entity) => now - hurtAt < HURT_MEMORY_MS && distanceTo(e) < MELEE_RANGE;
       const threats = Object.values(mfBot.entities)
@@ -200,17 +234,20 @@ export class DefendBehavior {
         .filter(e => isFleeing || distanceTo(e) < MELEE_RANGE || !isInWater(mfBot, e))
         // What the moat caught stays there, and going after it is how bots die
         .filter(e => !isMoat(e.position.floored()))
-        // Out of its reach, or it goes on shooting whoever stopped running. An arrow may be all there is to notice it by
-        .filter(e => distanceTo(e) < (e.name === 'creeper' ? creeperRange : SHOOTERS.has(e.name ?? '') ? shooterRange : reach))
-        .filter(e => isHitting(e) || canSee(mfBot, e))
+        // Out of its reach, or it goes on shooting whoever stopped running
+        .filter(e => distanceTo(e) < (e.name === 'creeper' ? creeperRange : isShooter(e) ? shooterRange : groupReach))
+        .filter(e => isHitting(e) || canGetToIt(e))
         .sort((a, b) => distanceTo(a) - distanceTo(b));
 
-      if (threats.length === 0) {
-        // Losing sight of it for a moment is not being safe: keep running
-        if (state === 'fleeing' && now - threatSeenAt < KEEP_FLEEING_MS) return;
-        return backToIdle();
+      if (threats.length === 0) return backToIdle();
+      if (state === 'idle' && now - hurtAt > HURT_MEMORY_MS) {
+        // The way it is going was chosen knowing about them
+        if (mfBot.pathfinder.isMoving() && steering.isClear()) return;
+        // Half a block dug is a block to dig again
+        const arrival = Math.min(...threats.map(e => (isShooter(e) ? 0 : around.stepsFrom(e) * pursuerFrom(e).ticksPerBlock)));
+        const block = mfBot.targetDigBlock;
+        if (block && arrival < Infinity && mfBot.digTime(block) / TICK_MS + WATCH_EVERY_TICKS < arrival) return;
       }
-      threatSeenAt = now;
 
       // Inside a shelter the bot only hits what reaches it, never opens the walls
       if (runtime.sheltered) return enter('attacking', threats[0]);
@@ -226,26 +263,30 @@ export class DefendBehavior {
         .filter(e => e.type === 'player' && e.id !== mfBot.entity.id && !isThreat(e) && distanceTo(e) < FRIEND_RANGE).length;
       // The ones behind a dune are coming too
       const crowd = Math.max(threats.filter(near).length, huntersAround(mfBot, CROWD_RANGE + crowdMargin).length);
-      const isOutnumbered = !hasWeapon(mfBot) && crowd > FISTS_AGAINST * (friends + 1);
+      const isOutnumbered = !hasWeapon(mfBot) && crowd > standsUpTo(mfBot) * (friends + 1);
       // An archer in a cave is not worth leaving the stairs for, and on them there is no cover
       const isShotInMine = !!shooter && distanceTo(shooter) > FOOTWORK_RANGE && mineAround(mfBot.entity.position.floored()) !== null;
       // A sword wins against two. Against a pack every blow taken is one more in reach
-      const pack = threats.filter(e => distanceTo(e) < PACK_RANGE + margin).length;
-      const isPack = pack > (mfBot.health < HURT_HEALTH || isFleeing ? 1 : SWORD_AGAINST) * (friends + 1);
-      if (creeper || isOutgunned || isOutnumbered || isPack || isShotInMine || mfBot.health <= FLEE_HEALTH) {
+      const pack = Math.max(company, threats.length);
+      const isPack = pack > (isFleeing ? 1 : standsUpTo(mfBot)) * (friends + 1);
+      const isTooMuch = creeper || isOutgunned || isOutnumbered || isPack || isShotInMine || mfBot.health <= FLEE_HEALTH;
+      if (isTooMuch && now > corneredUntil) {
         const mob = creeper ?? shooter ?? threats[0];
         // There, and with time to dig in: running on would only bring them along
         if (runtime.refuge?.isReached()) return backToIdle();
         if (state !== 'fleeing') {
           nextFleeAt = 0;
+          triedExits = 0;
           refugeTriedFrom = null;
         }
         enter('fleeing', mob);
-        return fleeFrom(mob);
+        fleeFrom(mob, around.isOpen);
+        if (now > corneredUntil) return;
+        console.log(`[${ts()}][Defend] ${domainBot.username}: no way out, fighting`);
       }
 
       // Got away: nobody turns around to go after what is still far behind
-      if (isFleeing && distanceTo(threats[0]) > radius) return backToIdle();
+      if (state === 'fleeing' && distanceTo(threats[0]) > radius) return backToIdle();
 
       // Giving up is for a mob that keeps away, never for one that is right here
       const isClose = distanceTo(threats[0]) < FOOTWORK_RANGE;
@@ -286,16 +327,17 @@ export class DefendBehavior {
         mfBot.pathfinder.setGoal(null);
       } else {
         mfBot.pathfinder.setMovements(createMovements(mfBot));
-        mfBot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true);
+        mfBot.pathfinder.setGoal(new goals.GoalFollow(target, 1), true);
       }
     };
 
     const tick = (): void => {
       if (!mfBot.entity?.position) return;
-      if (mfBot.health < lastHealth) hurtAt = Date.now();
+      const isHurt = mfBot.health < lastHealth;
+      if (isHurt) hurtAt = Date.now();
       lastHealth = mfBot.health;
       if (runtime.leavingMoat || runtime.crossing) return hitOnTheWay();
-      if (++scanTick % SCAN_EVERY_TICKS === 0) scan();
+      if (++scanTick % (state === 'idle' ? WATCH_EVERY_TICKS : SCAN_EVERY_TICKS) === 0 || (isHurt && state === 'idle')) scan();
       const mob = threatId !== null ? mfBot.entities[threatId] : undefined;
       if (!mob || state === 'idle') return;
       if (state === 'attacking' && stance === 'close' && !runtime.sheltered && !runtime.surfacing) {
@@ -310,9 +352,11 @@ export class DefendBehavior {
 
     mfBot.on('physicsTick', tick);
     mfBot.on('death', onDeath);
+    (mfBot as unknown as NodeJS.EventEmitter).on('path_update', onPathUpdate);
     meta.defendListener = tick;
     meta.defendRadius = radius;
     meta._defendDeathListener = onDeath;
+    meta._defendPathListener = onPathUpdate;
   }
 
   stop(domainBot: Bot): void {
@@ -321,6 +365,8 @@ export class DefendBehavior {
     const meta = this.meta.get(domainBot);
     if (meta.defendListener) mfBot.removeListener('physicsTick', meta.defendListener);
     if (meta._defendDeathListener) mfBot.removeListener('death', meta._defendDeathListener);
+    if (meta._defendPathListener) (mfBot as unknown as NodeJS.EventEmitter).removeListener('path_update', meta._defendPathListener);
+    delete meta._defendPathListener;
     delete meta.defendListener;
     delete meta._defendDeathListener;
     runtimeOf(mfBot).inCombat = false;
@@ -341,6 +387,23 @@ function canSee(mfBot: MineflayerBot, entity: Entity): boolean {
   if (distance < 1.5) return true;
   const world = mfBot.world as unknown as { raycast(from: Vec3, direction: Vec3, range: number): unknown };
   return !world.raycast(eye, direction.normalize(), distance);
+}
+
+/** With something to dig stone and to close the hole. */
+function canCloseItselfIn(mfBot: MineflayerBot): boolean {
+  const items = mfBot.inventory.items();
+  const blocks = items.reduce((sum, { name, count }) => sum + (SEAL_BLOCKS.includes(name) ? count : 0), 0);
+  return blocks >= CLOSING_BLOCKS && items.some(({ name }) => name.endsWith('_pickaxe'));
+}
+
+/** Anywhere with solid blocks all around, which is only got to by digging. */
+class GoalInsideRock extends goals.Goal {
+  constructor(private readonly mfBot: MineflayerBot) { super(); }
+  heuristic(): number { return 0; }
+  isEnd({ x, y, z }: { x: number; y: number; z: number }): boolean {
+    const cells = [[0, 0, 0], [0, 1, 0], [0, -1, 0], [0, 2, 0], ...[0, 1].flatMap(up => [[1, up, 0], [-1, up, 0], [0, up, 1], [0, up, -1]])];
+    return cells.filter(([dx, dy, dz]) => !isSolid(this.mfBot.blockAt(new Vec3(x + dx, y + dy, z + dz)))).length === 0;
+  }
 }
 
 /** All the way around: with one place left to walk over, everybody comes in. */

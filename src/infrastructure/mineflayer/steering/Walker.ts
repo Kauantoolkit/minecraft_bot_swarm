@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { Body, Keys, NO_RULES, Rules } from './Body';
 import type { Destination } from './destinations';
-import { Plug, playOut, plugFor } from './foresight';
+import { Meeting, playOut, plugFor, Pursuer } from './foresight';
 import { cellsToClear, cellToFill, costNow, Move } from './moves';
 import { Path, Search } from './Search';
 import { Terrain } from './Terrain';
@@ -34,6 +34,8 @@ const EXPOSED_COST = 60;
 const LINGER_TICKS = 200;
 /** Monsters do not wait for the bot to get there. */
 const REVIEW_TICKS = 30;
+/** To get to work once it is there. */
+const ARRIVAL_TICKS = 40;
 const PLUG_BLOCKS = 2;
 const MAX_PLUG_TRIES = 4;
 
@@ -200,15 +202,22 @@ export class Walker {
     this.detours = 0;
   }
 
+  /** On a path where nobody gets to it. */
+  isClear(): boolean { return this.path !== null && !this.search && !this.meetingAhead(this.rulesNow().pursuers, ARRIVAL_TICKS); }
+
   /** Whether somebody the bot cannot deal with gets to it on what is left of the path. */
-  private leadsIntoTrouble(feet: Vec3): boolean {
+  private leadsIntoTrouble(): boolean {
     const { pursuers, priceOf } = this.rulesNow();
-    if (pursuers.length === 0) return false;
+    const met = this.meetingAhead(pursuers);
+    return !!met && priceOf(met) === Infinity;
+  }
+
+  private meetingAhead(pursuers: readonly Pursuer[], linger = 0): Meeting | null {
+    if (pursuers.length === 0) return null;
     const terrain = this.bareTerrain();
     const { plug } = this.path!;
     const ahead = plug && plug.after >= this.index ? { ...plug, after: plug.after - this.index } : undefined;
-    const met = playOut(terrain, feet, this.ahead(), move => Math.min(costNow(terrain, move), move.cost), pursuers, ahead);
-    return !!met && priceOf(met) === Infinity;
+    return playOut(terrain, this.feet(), this.ahead(), move => Math.min(costNow(terrain, move), move.cost), pursuers, ahead, linger);
   }
 
   private placeToPlanFrom(): Vec3 | null {
@@ -264,7 +273,7 @@ export class Walker {
     const feet = this.feet();
     this.settle(feet);
     if (this.isClosingBehind(feet)) return 'walking';
-    if (this.tickCount % REVIEW_TICKS === 0 && !this.search && this.leadsIntoTrouble(feet)) this.isOutdated = true;
+    if (this.tickCount % REVIEW_TICKS === 0 && !this.search && this.leadsIntoTrouble()) this.isOutdated = true;
     const move = moves[this.index];
     if (!move) return this.finish(feet);
 
