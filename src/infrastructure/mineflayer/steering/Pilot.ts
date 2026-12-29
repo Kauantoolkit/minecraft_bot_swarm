@@ -48,6 +48,8 @@ export class Pilot {
 
   setMovements(gait: Gait): void { this.gait = gait; }
   isMoving(): boolean { return this.goal !== null && !!this.walker?.isMoving; }
+  /** Another goal now would throw away what it has thought so far. */
+  isThinking(): boolean { return this.goal !== null && !!this.walker?.isThinking; }
   stop(): void { this.setGoal(null); }
   /** Going somewhere, by a way where no monster gets to it. */
   isClear(): boolean { return this.goal !== null && !!this.walker?.isClear(); }

@@ -150,7 +150,7 @@ export class DefendBehavior {
     };
 
     const fleeFrom = (mob: Entity, isOpen: boolean): void => {
-      if (Date.now() < nextFleeAt || (triedExits === 0 && steering.isClear())) return;
+      if (Date.now() < nextFleeAt || steering.isThinking() || (triedExits === 0 && steering.isClear())) return;
       nextFleeAt = Date.now() + 2000;
       const own = mfBot.entity.position;
       if (refugeTriedFrom && own.distanceTo(refugeTriedFrom) < 2) runtime.refuge?.skip();
@@ -273,6 +273,8 @@ export class DefendBehavior {
       const pack = Math.max(company, threats.length);
       const isPack = pack > (isFleeing ? 1 : standsUpTo(mfBot)) * (friends + 1);
       const isTooMuch = creeper || isOutgunned || isOutnumbered || isPack || isShotInMine || mfBot.health <= FLEE_HEALTH;
+      // They got here before it knew where to go
+      if (isFleeing && steering.isThinking() && distanceTo(threats[0]) < MELEE_RANGE) corneredUntil = now + CORNERED_MS;
       if (isTooMuch && now > corneredUntil) {
         const mob = creeper ?? shooter ?? threats[0];
         // There, and with time to dig in: running on would only bring them along

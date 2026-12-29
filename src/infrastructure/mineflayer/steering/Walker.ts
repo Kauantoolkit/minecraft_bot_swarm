@@ -87,6 +87,8 @@ export class Walker {
   }
 
   get isMoving(): boolean { return this.path !== null; }
+  /** Standing there, still looking for a way. */
+  get isThinking(): boolean { return this.path === null && this.search !== null; }
 
   stop(): void {
     const isLeaping = this.work !== null && this.path?.moves[this.index]?.kind === 'leap';
