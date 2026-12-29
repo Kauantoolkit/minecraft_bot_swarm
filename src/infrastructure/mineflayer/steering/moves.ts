@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { IMPOSSIBLE, Terrain } from './Terrain';
 
-export type MoveKind = 'walk' | 'diagonal' | 'climb' | 'drop' | 'sink' | 'tower' | 'rise';
+export type MoveKind = 'walk' | 'diagonal' | 'climb' | 'drop' | 'sink' | 'tower' | 'rise' | 'leap';
 
 export interface Move {
   kind: MoveKind;
@@ -21,6 +21,10 @@ const JUMP_PENALTY = 2;
 const FLOATING_PENALTY = 3;
 /** Breath runs out, so it is only for getting out. */
 const SUBMERGED_FACTOR = 3;
+/** A current takes whoever is in it over the next edge. */
+const CURRENT_FACTOR = 2;
+/** Lining up, waiting for the gate and running. */
+const LEAP = 40;
 const TO_THE_EDGE = WALK * 0.8;
 /** Falling 4 blocks starts to hurt. */
 export const MAX_FALL = 3;
@@ -48,6 +52,10 @@ export function movesFrom(terrain: Terrain, x: number, y: number, z: number, vis
   offer('sink', x, y - 1, z, sink(terrain, x, y, z, isWet));
   if (isWet && terrain.isWater(x, y + 1, z)) offer('rise', x, y + 1, z, terrain.isOpen(x, y + 2, z) ? SWIM : IMPOSSIBLE);
   else offer('tower', x, y + 1, z, tower(terrain, x, y, z, isWet));
+  for (const to of terrain.leapsFrom(x, y, z)) {
+    const canLand = terrain.isGround(to.x, to.y - 1, to.z) && terrain.isOpen(to.x, to.y, to.z) && terrain.isOpen(to.x, to.y + 1, to.z);
+    if (canLand) offer('leap', to.x, to.y, to.z, LEAP);
+  }
 }
 
 /** What a move costs now, which is how a path finds out that the world changed. */
@@ -84,7 +92,7 @@ function standsOnBlock(terrain: Terrain, x: number, y: number, z: number): boole
 
 function wading(terrain: Terrain, x: number, y: number, z: number): number {
   if (!terrain.isWater(x, y, z)) return 0;
-  return SWIM * (terrain.isWater(x, y + 1, z) ? SUBMERGED_FACTOR : 1);
+  return SWIM * (terrain.isWater(x, y + 1, z) ? SUBMERGED_FACTOR : 1) * (terrain.at(x, y, z)!.isStill ? 1 : CURRENT_FACTOR);
 }
 
 function walk(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, isWet: boolean): number {

@@ -3,7 +3,7 @@ import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { BotState } from '../../../domain/value-objects/BotState';
-import { createMovements, createScaffoldMovements } from '../physics/PhysicsPatch';
+import { createMovements } from '../physics/PhysicsPatch';
 import { isInventoryFull } from './StorageBehavior';
 import { collectDrops } from './drops';
 import { digInPeace, goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
@@ -249,7 +249,7 @@ export class MiningBehavior {
       return;
     }
 
-    const movementsFn = scaffold ? createScaffoldMovements : createMovements;
+    const movementsFn = createMovements;
 
     domainBot.setState(BotState.MOVING);
     mfBot.pathfinder.setMovements(movementsFn(mfBot));

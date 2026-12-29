@@ -1,5 +1,4 @@
 import mineflayer, { Bot as MineflayerBot } from 'mineflayer';
-import { pathfinder } from 'mineflayer-pathfinder';
 import { stayOutdoors } from './surface';
 import type { BotView } from '../web/BotView';
 import type { Cargo, FurnaceLoad, Supply } from '../../ipc/messages';
@@ -13,6 +12,7 @@ import { BotMeta, MetaStore } from './BotMeta';
 import { ts } from './utils';
 import { avertEyes } from './physics/gaze';
 import { installPhysicsPatches, createMovements, fixVelocityPackets } from './physics/PhysicsPatch';
+import { pilot } from './steering/Pilot';
 import { MovementBehavior } from './behaviors/MovementBehavior';
 import { CombatBehavior } from './behaviors/CombatBehavior';
 import { GuardBehavior } from './behaviors/GuardBehavior';
@@ -35,7 +35,6 @@ import { ChaseBehavior } from './behaviors/ChaseBehavior';
 import { WaterBehavior } from './behaviors/WaterBehavior';
 import { FortBehavior } from './behaviors/FortBehavior';
 import { wearBestArmor } from './behaviors/armor';
-import { watchCrossings } from './behaviors/crossing';
 import { watchGates } from './behaviors/gates';
 import { watchMoat } from './behaviors/moat';
 import { runtimeOf } from './behaviors/navigation';
@@ -103,7 +102,7 @@ export class MineflayerAdapter implements IBotAdapter {
 
       fixVelocityPackets(mfBot);
       avertEyes(mfBot);
-      mfBot.loadPlugin(pathfinder);
+      mfBot.loadPlugin(pilot);
       domainBot.attachHandle(mfBot);
 
       const physicsGuard = setInterval(() => {
@@ -117,13 +116,7 @@ export class MineflayerAdapter implements IBotAdapter {
       let resolved = false;
 
       mfBot.on('spawn', () => {
-        // Configurações de Pathfinder e Physics
         mfBot.physicsEnabled = true;
-        // Out of the 50 ms of a tick: with more than that the body moves in slow motion while it thinks
-        mfBot.pathfinder.tickTimeout = 30;
-        // It limits the cost of a path, not its length, and crossing a river costs a lot
-        (mfBot.pathfinder as any).searchRadius = 300;
-        
         mfBot.clearControlStates();
         mfBot.pathfinder.setGoal(null);
         mfBot.pathfinder.setMovements(createMovements(mfBot));
@@ -135,7 +128,6 @@ export class MineflayerAdapter implements IBotAdapter {
           watchBreath(mfBot);
           keepAfloat(mfBot);
           watchGates(mfBot);
-          watchCrossings(mfBot);
           watchMoat(mfBot);
           mfBot.on('path_update', () => {
             const meta = this.getMeta(domainBot);
@@ -224,7 +216,6 @@ export class MineflayerAdapter implements IBotAdapter {
     if (!mfBot) return;
     mfBot.physicsEnabled = true;
     if (!runtimeOf(mfBot).inCombat) {
-      // Not stop(): it is deferred and would cancel the goal set right after this
       mfBot.pathfinder.setGoal(null);
       mfBot.clearControlStates();
     }

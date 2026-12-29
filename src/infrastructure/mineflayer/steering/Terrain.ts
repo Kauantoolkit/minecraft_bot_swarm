@@ -1,3 +1,4 @@
+import type { Vec3 } from 'vec3';
 import type { Body, Rules } from './Body';
 
 /** What the kind of a block says about moving, the same wherever it is. */
@@ -13,6 +14,7 @@ interface Matter {
   falls: boolean;
   isReplaceable: boolean;
   isFixture: boolean;
+  isDoor: boolean;
 }
 
 type BlockClass = {
@@ -27,6 +29,11 @@ const ALWAYS_WET = /^(water|kelp|kelp_plant|seagrass|tall_seagrass)$/;
 const FALLING = /^(sand|red_sand|gravel|.*_concrete_powder|.*anvil)$/;
 const REPLACEABLE = /^(air|cave_air|void_air|water|short_grass|grass|tall_grass|fern|large_fern|dead_bush|seagrass|tall_seagrass|vine)$/;
 const FIXTURE = /(chest|barrel|furnace|crafting_table|_bed|shulker_box|spawner)$/;
+
+const PASSAGE: Matter = {
+  isOpen: true, isFloor: false, isWater: false, isStill: false, isLava: false,
+  isSlab: false, falls: false, isReplaceable: false, isFixture: true, isDoor: true,
+};
 
 const matters = new Map<number, Matter>();
 
@@ -49,6 +56,7 @@ function describe(Block: BlockClass, state: number): Matter {
     falls: FALLING.test(name),
     isReplaceable: REPLACEABLE.test(name),
     isFixture: FIXTURE.test(name),
+    isDoor: /_(fence_gate|trapdoor)$/.test(name),
   };
   matters.set(state, matter);
   return matter;
@@ -63,11 +71,8 @@ const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 export class Terrain {
   private readonly digging = new Map<number, number>();
   private readonly seen = new Map<number, Matter | null>();
-  readonly hasBlocks: boolean;
 
-  constructor(private readonly body: Body, private readonly Block: BlockClass, private readonly rules: Rules) {
-    this.hasBlocks = body.spareBlocks() > 0;
-  }
+  constructor(private readonly body: Body, private readonly Block: BlockClass, private readonly rules: Rules) {}
 
   at(x: number, y: number, z: number): Matter | null {
     // Unique as long as everything it looks at is less than 2048 blocks apart
@@ -75,7 +80,9 @@ export class Terrain {
     let matter = this.seen.get(key);
     if (matter === undefined) {
       const state = this.body.stateAt(x, y, z);
-      this.seen.set(key, matter = state === null ? null : describe(this.Block, state));
+      matter = state === null ? null : describe(this.Block, state);
+      if (matter?.isDoor && this.rules.isPassage(x, y, z)) matter = PASSAGE;
+      this.seen.set(key, matter);
     }
     return matter;
   }
@@ -123,13 +130,15 @@ export class Terrain {
 
   placing(x: number, y: number, z: number): number {
     const matter = this.at(x, y, z);
-    return this.hasBlocks && matter?.isReplaceable && this.rules.mayPlace(x, y, z) ? PLACE_COST : IMPOSSIBLE;
+    return matter?.isReplaceable && this.body.spareBlocks() > 0 && this.rules.mayPlace(x, y, z) ? PLACE_COST : IMPOSSIBLE;
   }
 
   /** Extra ticks for having the body in a cell, or impossible. */
   presence(x: number, y: number, z: number): number {
     return this.rules.mayEnter(x, y, z) ? this.rules.penalty(x, y, z) : IMPOSSIBLE;
   }
+
+  leapsFrom(x: number, y: number, z: number): Vec3[] { return this.rules.leapsFrom(x, y, z); }
 
   /** The solid neighbor a block placed in a cell would lean on. */
   support(x: number, y: number, z: number): [number, number, number] | null {

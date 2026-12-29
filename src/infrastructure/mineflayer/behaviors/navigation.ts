@@ -98,7 +98,7 @@ export async function digInPeace(mfBot: MineflayerBot, block: Block): Promise<vo
 
 /**
  * Digs the block a buried bot has its head in (fallen gravel, a tunnel that closed).
- * The pathfinder does not look at the cell it starts from, so it would keep
+ * A path does not look at the cell it starts from, so it would keep
  * trying to jump out through that block forever.
  */
 async function clearHead(mfBot: MineflayerBot): Promise<void> {
@@ -126,7 +126,6 @@ export async function goTo(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs = 3
   while (remaining > 0) {
     await waitForPeace(mfBot);
     const startedAt = Date.now();
-    await riseToSurface(mfBot);
     const result = await walkLeg(mfBot, goal, remaining);
     remaining -= Date.now() - startedAt;
 
@@ -136,7 +135,6 @@ export async function goTo(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs = 3
       await waitForPeace(mfBot);
       return false;
     }
-    // setGoal(null) and not stop(): stop() is deferred and would kill the next goal
     mfBot.pathfinder.setGoal(null);
     return result === 'reached';
   }
@@ -147,25 +145,6 @@ export async function goTo(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs = 3
 export function isInDeepWater(mfBot: MineflayerBot): boolean {
   const feet = mfBot.entity.position.floored();
   return [0, -1].every(up => mfBot.blockAt(feet.offset(0, up, 0))?.name === 'water');
-}
-
-const RISE_MS = 8_000;
-const RISE_STEP_MS = 300;
-
-/** A path planned from under the water goes along the bottom, so it starts at the top. Under a ceiling it stays where it is. */
-async function riseToSurface(mfBot: MineflayerBot): Promise<void> {
-  const isUnder = () => mfBot.blockAt(mfBot.entity.position.offset(0, 1.62, 0))?.name === 'water';
-  if (!isUnder() || isTaken(runtimeOf(mfBot))) return;
-  mfBot.pathfinder.setGoal(null);
-  const deadline = Date.now() + RISE_MS;
-  mfBot.setControlState('jump', true);
-  await sleep(RISE_STEP_MS); // it may still be sinking
-  while (isUnder() && Date.now() < deadline && !runtimeOf(mfBot).cancelled) {
-    const { y } = mfBot.entity.position;
-    await sleep(RISE_STEP_MS);
-    if (mfBot.entity.position.y - y < 0.05) break;
-  }
-  mfBot.setControlState('jump', false);
 }
 
 function walkLeg(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs: number): Promise<LegResult> {
@@ -182,24 +161,21 @@ function walkLeg(mfBot: MineflayerBot, goal: goals.Goal, timeoutMs: number): Pro
       resolve(result);
     };
     const onReached = () => finish('reached');
-    let isOutOfTime = false;
     const onPathUpdate = (r: { status: string }) => {
-      isOutOfTime = r.status === 'timeout';
       if (r.status === 'noPath') finish('noPath');
     };
     const onEnd = () => finish('cancelled');
     const timer = setTimeout(() => finish('timeout'), timeoutMs);
     const poll = setInterval(() => {
       if (runtime.cancelled) finish('cancelled');
-      else if (isTaken(runtime)) finish('interrupted');
-      // At the end of the best it found in the time it had: the pathfinder would just stand there
-      else if (isOutOfTime && !mfBot.pathfinder.isMoving()) finish('noPath');
+      // The jump over the moat is part of the walk
+      else if (runtime.inCombat || runtime.surfacing || runtime.leavingMoat) finish('interrupted');
     }, 100);
 
     emitter.on('goal_reached', onReached);
     emitter.on('path_update', onPathUpdate);
     emitter.on('end', onEnd);
-    mfBot.pathfinder.setMovements(createMovements(mfBot));
+    mfBot.pathfinder.setMovements(createMovements());
     mfBot.pathfinder.setGoal(goal);
   });
 }

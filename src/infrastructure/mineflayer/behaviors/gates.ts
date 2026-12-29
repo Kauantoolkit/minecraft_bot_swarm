@@ -2,6 +2,7 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import type { Block } from 'prismarine-block';
 import { Vec3 } from 'vec3';
 import { gatesNear } from '../sites';
+import { runtimeOf } from './navigation';
 
 const CHECK_MS = 150;
 /** Closer than this a bot is about to go through, or still in the way. */
@@ -29,7 +30,8 @@ export function watchGates(mfBot: MineflayerBot): void {
       const gate = mfBot.blockAt(spot);
       if (!gate || !isGate(gate) || Date.now() < (nextUseAt.get(spot.toString()) ?? 0)) continue;
       const isOpen = String(gate.getProperties().open) === 'true';
-      const isPassing = isInTheWay(spot, mfBot.entity.position) && mfBot.pathfinder.isMoving();
+      const isPassing = isInTheWay(spot, mfBot.entity.position) && mfBot.pathfinder.isMoving()
+        && !runtimeOf(mfBot).crossing; // the jump opens it by itself, and twice is closed again
       const shouldUse = isOpen ? isClear(mfBot, spot) : isPassing;
       // Two bots using it at once would leave it as it was
       if (!shouldUse || !isClosest(mfBot, spot)) continue;

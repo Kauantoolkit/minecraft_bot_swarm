@@ -1,11 +1,8 @@
 import type { Bot as MineflayerBot } from 'mineflayer';
 import type { Item } from 'prismarine-item';
 import { Vec3 } from 'vec3';
-import { HOSTILE_MOBS } from '../behaviors/constants';
-import { Body, Keys, NO_RULES, Rules } from './Body';
-import type { Destination } from './destinations';
+import type { Body, Keys } from './Body';
 import { Terrain } from './Terrain';
-import { Walker } from './Walker';
 
 /** What bridges and towers are made of, starting with what is worth the least. */
 const SPARE_BLOCKS = [
@@ -13,18 +10,15 @@ const SPARE_BLOCKS = [
 ];
 const PLACE_TIMEOUT_MS = 1_000;
 const TICK_MS = 50;
-const LONGEST_NAP = 20;
-const MOB_RANGE = 8;
-/** Ticks of detour a cell is worth, right next to a monster. */
-const MOB_FEAR = 24;
 
-type BlockClass = ConstructorParameters<typeof Terrain>[1];
+export type BlockClass = ConstructorParameters<typeof Terrain>[1];
 type Column = { getBlockStateId(at: Vec3): number };
 
 /** The body of a bot that is in a game. */
 export class GameBody implements Body {
   private readonly digTimes = new Map<string, number>();
   private readonly at = new Vec3(0, 0, 0);
+  private orders = 0;
 
   constructor(private readonly mfBot: MineflayerBot, private readonly Block: BlockClass) {}
 
@@ -63,12 +57,20 @@ export class GameBody implements Body {
   async dig(cell: Vec3): Promise<void> {
     const block = this.mfBot.blockAt(cell);
     if (!block) return;
+    const order = ++this.orders;
     const { tool } = this.bestToolFor(block.stateId!, this.tools());
     if (tool && this.mfBot.heldItem?.type !== tool.type) await this.mfBot.equip(tool, 'hand');
+    if (order !== this.orders) return; // told to stop while it was taking out the tool
     await this.mfBot.dig(block, true);
   }
 
-  stopDigging(): void { this.mfBot.stopDigging(); }
+  stopDigging(): void {
+    this.orders++;
+    this.mfBot.stopDigging();
+  }
+
+  /** The tool that digs a block the fastest, or null for the bare hand. */
+  toolFor(state: number): Item | null { return this.bestToolFor(state, this.tools()).tool; }
 
   async place(cell: Vec3, against: Vec3): Promise<void> {
     const items = this.mfBot.inventory.items();
@@ -106,66 +108,5 @@ export class GameBody implements Body {
       if (ticks < best.ticks) best = { tool, ticks };
     }
     return best;
-  }
-}
-
-/** Keeps a distance from monsters: a longer way around is better than a fight. */
-export function wary(mfBot: MineflayerBot, rules: Rules): Rules {
-  let mobs: Vec3[] = [];
-  let seenAt = 0;
-  const look = (): Vec3[] => {
-    if (Date.now() - seenAt > TICK_MS * LONGEST_NAP) {
-      seenAt = Date.now();
-      mobs = Object.values(mfBot.entities).filter(({ name }) => HOSTILE_MOBS.has(name ?? '')).map(({ position }) => position);
-    }
-    return mobs;
-  };
-  return {
-    mayBreak: (x, y, z) => rules.mayBreak(x, y, z),
-    mayPlace: (x, y, z) => rules.mayPlace(x, y, z),
-    mayEnter: (x, y, z) => rules.mayEnter(x, y, z),
-    penalty: (x, y, z) => look().reduce((sum, mob) => {
-      const distance = Math.hypot(mob.x - x, mob.y - y, mob.z - z);
-      return distance < MOB_RANGE ? sum + MOB_FEAR * (1 - distance / MOB_RANGE) : sum;
-    }, rules.penalty(x, y, z)),
-  };
-}
-
-/** The legs of a bot: one walker for as long as it is connected. */
-export class Legs {
-  readonly walker: Walker;
-  private settle: ((hasArrived: boolean) => void) | null = null;
-
-  constructor(private readonly mfBot: MineflayerBot, rules: Rules = NO_RULES) {
-    const Block = require('prismarine-block')(mfBot.registry) as BlockClass;
-    this.walker = new Walker(new GameBody(mfBot, Block), Block, wary(mfBot, rules));
-    mfBot.on('physicsTick', () => this.tick());
-    mfBot.on('death', () => this.stop());
-    mfBot.once('end', () => this.stop());
-  }
-
-  /** Whether it got there. A new destination, or a stop, leaves the one before unanswered for. */
-  goTo(destination: Destination): Promise<boolean> {
-    this.stop();
-    this.walker.goTo(destination);
-    return new Promise(resolve => { this.settle = resolve; });
-  }
-
-  stop(): void {
-    if (!this.settle) return;
-    this.walker.stop();
-    this.finish(false);
-  }
-
-  private tick(): void {
-    if (!this.settle) return;
-    const progress = this.walker.tick();
-    if (progress === 'arrived' || progress === 'noPath') this.finish(progress === 'arrived');
-  }
-
-  private finish(hasArrived: boolean): void {
-    const { settle } = this;
-    this.settle = null;
-    settle?.(hasArrived);
   }
 }

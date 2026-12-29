@@ -4,7 +4,7 @@ import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import type { Block } from 'prismarine-block';
 import { countWhere, isEdible, surplusOf } from '../../../domain/value-objects/CarryPolicy';
-import { createDryMovements } from '../physics/PhysicsPatch';
+import { createMovements } from '../physics/PhysicsPatch';
 import { goTo } from './navigation';
 import type { Cargo, ItemSummary, Supply } from '../../../ipc/messages';
 
@@ -82,7 +82,7 @@ export class StorageBehavior {
     if (!mfBot) return [];
 
     // Navigate to the scan centre
-    mfBot.pathfinder.setMovements(createDryMovements(mfBot));
+    mfBot.pathfinder.setMovements(createMovements(mfBot));
     await new Promise<void>(res => {
       mfBot.pathfinder.setGoal(new goals.GoalNear(x, y, z, 3));
       mfBot.once('goal_reached', res);

@@ -28,8 +28,14 @@ export interface Rules {
   mayEnter(x: number, y: number, z: number): boolean;
   /** Extra ticks for going through a cell: next to a monster, along an edge. */
   penalty(x: number, y: number, z: number): number;
+  /** A gate that will be open by the time it gets there, or a trapdoor that holds nobody. */
+  isPassage(x: number, y: number, z: number): boolean;
+  /** Where one can jump to from here, over something that cannot be walked. */
+  leapsFrom(x: number, y: number, z: number): Vec3[];
+  leap(from: Vec3, to: Vec3): Promise<void>;
 }
 
 export const NO_RULES: Rules = {
   mayBreak: () => true, mayPlace: () => true, mayEnter: () => true, penalty: () => 0,
+  isPassage: () => false, leapsFrom: () => [], leap: async () => {},
 };

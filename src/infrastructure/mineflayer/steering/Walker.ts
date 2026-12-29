@@ -11,6 +11,8 @@ const REST: Keys = { forward: false, jump: false, sprint: false, sneak: false };
 const THINK_MS = 15;
 /** Over what a move was expected to take. */
 const PATIENCE_TICKS = 100;
+/** What a dig or a jump that did not work out takes from that patience. */
+const FAILURE_TICKS = 25;
 const OFF_PATH_TICKS = 10;
 const LOOKAHEAD = 5;
 /** Plans the next stretch while there is still this much of the path left. */
@@ -37,26 +39,38 @@ export class Walker {
   private tickCount = 0;
   private work: Promise<void> | null = null;
   private isPaused = false;
+  /** The destination moved while it was walking: the path still serves until there is a better one. */
+  private isOutdated = false;
+  private isRefreshing = false;
+  private rules: Rules;
+  canRun = true;
   private readonly stuckAt = new Map<string, number>();
 
   constructor(
     private readonly body: Body,
     private readonly Block: ConstructorParameters<typeof Terrain>[1],
-    private readonly rules: Rules = NO_RULES,
-  ) {}
+    /** Asked again for each path, because what is allowed depends on where the body is. */
+    private readonly rulesNow: () => Rules = () => NO_RULES,
+  ) {
+    this.rules = rulesNow();
+  }
 
   goTo(destination: Destination): void {
-    this.stop();
     this.destination = destination;
     this.setbacks = 0;
     this.closest = Infinity;
+    if (!this.path) this.search = null;
+    else if (!this.path.reaches || !endsAt(this.path, destination)) this.isOutdated = true;
   }
 
+  get isMoving(): boolean { return this.path !== null; }
+
   stop(): void {
+    const isLeaping = this.work !== null && this.path?.moves[this.index]?.kind === 'leap';
     if (this.work) this.body.stopDigging();
     this.destination = null;
     this.drop();
-    this.body.press(REST);
+    if (!isLeaping) this.body.press(REST); // nobody stops in the air
   }
 
   /** Something more urgent needs the body. The path stays, to go on from the same place. */
@@ -88,15 +102,20 @@ export class Walker {
 
   private think(): void {
     if (!this.search) {
-      const from = this.placeToPlanFrom();
+      const isRefreshing = this.isOutdated && this.path !== null;
+      const from = isRefreshing ? this.placeToStart() : this.placeToPlanFrom();
       if (!from) return;
+      this.isRefreshing = isRefreshing;
+      this.isOutdated = false;
+      this.rules = this.rulesNow();
       this.search = new Search(this.terrain(), from, this.destination!, 2 ** this.setbacks); // each time it thinks harder
     }
     this.search.work(THINK_MS);
     const { result } = this.search;
     if (result === undefined) return;
     this.search = null;
-    if (!this.path) {
+    if (!this.path || this.isRefreshing) {
+      this.isRefreshing = false;
       this.path = result;
       this.index = 0;
       this.begin();
@@ -109,11 +128,13 @@ export class Walker {
   }
 
   private placeToPlanFrom(): Vec3 | null {
-    if (!this.path) return this.body.onGround || this.isWet() ? this.feet() : null;
+    if (!this.path) return this.placeToStart();
     if (this.path.reaches) return null;
     const left = this.path.moves.slice(this.index).reduce((sum, { cost }) => sum + cost, 0);
     return left < PLAN_AHEAD_TICKS ? this.path.moves[this.path.moves.length - 1].to : null;
   }
+
+  private placeToStart(): Vec3 | null { return this.body.onGround || this.isWet() ? this.feet() : null; }
 
   private wait(): Progress {
     this.body.press({ ...REST, jump: this.isWet() });
@@ -129,6 +150,8 @@ export class Walker {
   private drop(): void {
     this.path = null;
     this.search = null;
+    this.isOutdated = false;
+    this.isRefreshing = false;
     this.index = 0;
     this.begin();
   }
@@ -178,7 +201,7 @@ export class Walker {
       this.stop();
       return 'arrived';
     }
-    if (this.search) return this.wait();
+    if (this.search || this.isOutdated) return this.wait();
     return this.replan();
   }
 
@@ -212,6 +235,11 @@ export class Walker {
 
   private take(move: Move, terrain: Terrain, feet: Vec3): void {
     const { kind, from, to } = move;
+    if (kind === 'leap') {
+      this.body.press(REST);
+      if (feet.equals(from) && this.body.onGround) this.start(this.rules.leap(from, to));
+      return;
+    }
     const isInPlace = this.body.onGround || this.isWet();
     const obstacle = feet.equals(from) && cellsToClear(move).find(({ x, y, z }) => !terrain.isOpen(x, y, z));
     if (obstacle) {
@@ -229,7 +257,7 @@ export class Walker {
     switch (kind) {
       case 'walk':
       case 'diagonal':
-        return this.body.press({ ...REST, forward: true, sprint: !this.isWet() && this.mayRun(terrain, move), jump: jump || feet.y < to.y });
+        return this.body.press({ ...REST, forward: true, sprint: this.canRun && !this.isWet() && this.mayRun(terrain, move), jump: jump || feet.y < to.y });
       case 'climb': {
         const alongX = from.x !== to.x;
         const aside = Math.abs(alongX ? offset.z : offset.x);
@@ -283,7 +311,7 @@ export class Walker {
   }
 
   private start(work: Promise<void>): void {
-    const own = work.catch(() => {}).then(() => { if (this.work === own) this.work = null; });
+    const own = work.catch(() => { this.ticksOnMove += FAILURE_TICKS; }).then(() => { if (this.work === own) this.work = null; });
     this.work = own;
   }
 
@@ -291,7 +319,7 @@ export class Walker {
 
   private terrain(): Terrain {
     return new Terrain(this.body, this.Block, {
-      ...bound(this.rules),
+      ...this.rules,
       penalty: (x, y, z) => this.rules.penalty(x, y, z)
         + ((this.stuckAt.get(`${x},${y},${z}`) ?? 0) > this.tickCount ? STUCK_PENALTY : 0),
     });
@@ -329,13 +357,9 @@ function belongsTo({ kind, from, to }: Move, feet: Vec3): boolean {
   }
 }
 
-function bound(rules: Rules): Rules {
-  return {
-    mayBreak: (x, y, z) => rules.mayBreak(x, y, z),
-    mayPlace: (x, y, z) => rules.mayPlace(x, y, z),
-    mayEnter: (x, y, z) => rules.mayEnter(x, y, z),
-    penalty: (x, y, z) => rules.penalty(x, y, z),
-  };
+function endsAt({ moves }: Path, destination: Destination): boolean {
+  const end = moves[moves.length - 1]?.to;
+  return !!end && destination.isThere(end.x, end.y, end.z);
 }
 
 function tuple({ x, y, z }: Vec3): [number, number, number] { return [x, y, z]; }
