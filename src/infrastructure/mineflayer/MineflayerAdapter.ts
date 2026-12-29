@@ -2,7 +2,7 @@ import mineflayer, { Bot as MineflayerBot } from 'mineflayer';
 import { pathfinder } from 'mineflayer-pathfinder';
 import { stayOutdoors } from './surface';
 import type { BotView } from '../web/BotView';
-import type { Cargo, Supply } from '../../ipc/messages';
+import type { Cargo, FurnaceLoad, Supply } from '../../ipc/messages';
 import { Bot } from '../../domain/entities/Bot';
 import { BotState } from '../../domain/value-objects/BotState';
 import { ConnectionOptions } from '../network/NetworkProvider';
@@ -380,8 +380,8 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.baseBehavior.placeAt(domainBot, itemName, spot, center);
   }
 
-  smelt(domainBot: Bot, furnace: Vec3, input: string, fuel: string, count: number, fuelCount: number): Promise<void> {
-    return this.baseBehavior.smelt(domainBot, furnace, input, fuel, count, fuelCount);
+  smelt(domainBot: Bot, loads: FurnaceLoad[], input: string, fuel: string): Promise<void> {
+    return this.baseBehavior.smelt(domainBot, loads, input, fuel);
   }
 
   make(domainBot: Bot, itemName: string, count: number): Promise<void> {

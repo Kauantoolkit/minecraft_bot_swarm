@@ -281,9 +281,9 @@ export class TaskRunner {
       }
 
       case 'smelt': {
-        const { furnace, input, fuel, chestPos } = d.params;
+        const { loads, input, fuel, chestPos } = d.params;
         await this.adapter.fetch(this.bot, [...input, ...fuel]);
-        await this.adapter.smelt(this.bot, toVec3(furnace), input[0].itemName, fuel[0].itemName, total(input), total(fuel));
+        await this.adapter.smelt(this.bot, loads, input[0].itemName, fuel[0].itemName);
         await this.adapter.depositAll(this.bot, toVec3(chestPos));
         break;
       }

@@ -54,7 +54,8 @@ export function chestSpots(center: Vec3): Vec3[] {
 }
 
 export function tableSpot(center: Vec3): Vec3 { return center.offset(-4, 0, 1); }
-export function furnaceSpot(center: Vec3): Vec3 { return center.offset(-4, 0, -1); }
+/** The first is made as soon as there is stone, and the others when everybody has tools. */
+export function furnaceSpots(center: Vec3): Vec3[] { return [-1, 0, -2, -3].map(z => center.offset(-4, 0, z)); }
 
 /** With one in each corner no monster spawns in the yard. */
 export function torchSpots(center: Vec3): Vec3[] {

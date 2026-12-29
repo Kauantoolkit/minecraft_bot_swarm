@@ -5,7 +5,7 @@ import { GlobalState, BotRecord, createGlobalState, applySnapshot } from './Glob
 import { GoalKey, goalsOf, NEED_PICKAXE, QUICK_JOBS } from './goals';
 import { taskForGoal } from './goalTasks';
 import { CHEST_SLOTS, Stock } from './Stock';
-import { GALLERIES, isAtBottom, isInsideWall, MINE_LANES } from '../domain/value-objects/BasePlan';
+import { furnaceSpots, GALLERIES, isAtBottom, isInsideWall, MINE_LANES } from '../domain/value-objects/BasePlan';
 import {
   Base, ChosenFor, Colony, DELIVERIES_PER_BOT, DELIVERIES_PER_LOAD, flatDistance, HOME_RANGE, MIN_BASE_SIZE, PARTY_SIZE, Spot, Trade,
 } from './Colony';
@@ -247,7 +247,9 @@ export class Orchestrator {
         return; // the rest of the mine is fine
       }
       if (rec && error === WATER_LOST) this.colony.lose(this.baseOf(rec), 'water');
-      if (rec && error === 'The furnace is gone') this.colony.lose(this.baseOf(rec), 'furnace');
+      if (rec && error === 'The furnace is gone') {
+        for (const part of ['furnace', 'furnaces']) this.colony.lose(this.baseOf(rec), part);
+      }
       if (rec) rec.failCount++;
       if (rec) this.reportSetback(rec);
       // From a treetop nothing can be reached, and that says nothing about the chest
@@ -815,7 +817,8 @@ export class Orchestrator {
     if (task.type === 'harvest_moat') this.colony.finish(base, 'harvest');
     if (task.type !== 'place') return;
     if (task.params.itemName.endsWith('_fence_gate')) this.colony.finish(base, 'gate');
-    const part = PARTS[task.params.itemName];
+    const isMore = task.params.itemName === 'furnace' && task.params.spots.length > 1;
+    const part = isMore ? 'furnaces' : PARTS[task.params.itemName];
     if (part) this.colony.finish(base, part);
   }
 
@@ -1135,7 +1138,7 @@ export class Orchestrator {
       if (key === 'outfit' && !this.isNextToOutfit(rec, members)) continue;
       const task = this.gatheringTask(key, rec, id, base) ?? taskForGoal(key, {
         id, label: base.label, site: this.siteOf(base), chests, chestPos: this.resolveChest(rec, base),
-        stock: this.stock, helpers: others, missingPieces: missingFromSet(rec.inventory),
+        stock: this.stock, helpers: others, freeFurnaces: this.freeFurnaces(base), missingPieces: missingFromSet(rec.inventory),
       });
       if (!task || (indoorsOnly && !INDOOR_TASKS.has(task.type))) continue;
       this.goalOf.set(rec.botId, key);
@@ -1143,6 +1146,18 @@ export class Orchestrator {
       return task;
     }
     return null;
+  }
+
+  /** Two at the same furnace would take out what the other one put in. */
+  private freeFurnaces(base: Base): SerializedVec3[] {
+    const standing = base.built?.includes('furnaces') ? undefined : base.built?.includes('furnace') ? 1 : 0;
+    const used = this.membersOf(base).flatMap(({ botId, taskStatus }) => {
+      const task = this.activeTasks.get(botId);
+      return taskStatus === 'running' && task?.type === 'smelt' ? task.params.loads.map(load => load.furnace) : [];
+    });
+    return furnaceSpots(new Vec3(base.center.x, base.center.y, base.center.z)).slice(0, standing)
+      .filter(spot => !used.some(({ x, y, z }) => spot.equals(new Vec3(x, y, z))))
+      .map(spot => this.toBlockPos(spot));
   }
 
   /** The iron goes to a few until they have it all: one helmet each would leave nobody ready to fight. */

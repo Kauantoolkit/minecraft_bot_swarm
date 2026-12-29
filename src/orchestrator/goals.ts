@@ -1,7 +1,7 @@
 import { isEdible, isFuel, isLog, isRawFood } from '../domain/value-objects/CarryPolicy';
 
 export type GoalKey =
-  | 'level' | 'chest' | 'food' | 'wood' | 'stone' | 'table' | 'furnace' | 'cook' | 'charcoal' | 'torches' | 'light'
+  | 'level' | 'chest' | 'food' | 'wood' | 'stone' | 'table' | 'furnace' | 'furnaces' | 'cook' | 'charcoal' | 'torches' | 'light'
   | 'roof' | 'traps' | 'moat' | 'wall' | 'gate' | 'ore' | 'iron' | 'pickaxe' | 'bucket' | 'outfit'
   | 'water' | 'harvest';
 
@@ -25,7 +25,7 @@ export interface BaseStatus {
 }
 
 /** Seconds of work at the yard with what is in the chest, and everybody gains from it. */
-export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['level', 'table', 'chest', 'furnace', 'light', 'torches', 'charcoal']);
+export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['level', 'table', 'chest', 'furnace', 'furnaces', 'light', 'torches', 'charcoal']);
 /** Digging stone, which by hand takes for ever and drops nothing. */
 export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore']);
 
@@ -41,6 +41,8 @@ export const ROOF_LOAD = 48;
 /** For the window over the moat and the holes of the channel. */
 export const WATER_STONE = 24;
 const TORCHES = 4;
+/** Three furnaces, and something left for tools. */
+const MORE_FURNACES_STONE = 32;
 /** Wood for all the ladders and trapdoors of a moat, and a table to make them on. */
 export const TRAP_LOGS = 14;
 /** Armor and tools for a few more bots; whoever has nothing else to do digs for it. */
@@ -99,6 +101,8 @@ export function goalsOf(base: BaseStatus): Goal[] {
     want('stone', 2, stone < 48);
     return goals;
   }
+
+  want('furnaces', 1, hasFurnace && !built.has('furnaces') && stone >= MORE_FURNACES_STONE);
 
   // The wall stands on the strip the moat is dug from, so the moat comes first
   const hasMoat = built.has('moat');

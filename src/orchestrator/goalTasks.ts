@@ -1,13 +1,14 @@
 import { Vec3 } from 'vec3';
-import { chestSpots, furnaceSpot, gateSpots, tableSpot, torchSpots } from '../domain/value-objects/BasePlan';
+import { chestSpots, furnaceSpots, gateSpots, tableSpot, torchSpots } from '../domain/value-objects/BasePlan';
 import { IRON_SET, isLog, isRawFood } from '../domain/value-objects/CarryPolicy';
-import type { SerializedSite, SerializedVec3, Supply, TaskDescriptor } from '../ipc/messages';
-import { COOKED_AT_ONCE, GoalKey, MAX_BUILDERS, ROOF_LOAD, TRAP_LOGS, WALL_LOAD, WATER_STONE } from './goals';
+import type { FurnaceLoad, SerializedSite, SerializedVec3, Supply, TaskDescriptor } from '../ipc/messages';
+import { GoalKey, MAX_BUILDERS, ROOF_LOAD, TRAP_LOGS, WALL_LOAD, WATER_STONE } from './goals';
 import type { Stock } from './Stock';
 
 const SMELTED_PER_COAL = 8;
 const SMELTED_PER_LOG = 1.5;
-const IRON_AT_ONCE = 16;
+/** With less than this in it, one more furnace saves no time worth its coal. */
+const SMALLEST_LOAD = 4;
 const LOGS_FOR_GATES = 3;
 
 export interface GoalContext {
@@ -21,6 +22,8 @@ export interface GoalContext {
   stock: Stock;
   /** How many others are already at this goal. */
   helpers: number;
+  /** Those that are standing and that nobody is using. */
+  freeFurnaces: SerializedVec3[];
   /** Armor and sword the bot does not have yet. */
   missingPieces: string[];
 }
@@ -51,16 +54,25 @@ function make(ctx: GoalContext, itemName: string, count: number, supplies: Suppl
   return { id: ctx.id, type: 'make', params: { itemName, count, supplies, chestPos: isKept ? undefined : ctx.chestPos } };
 }
 
-function smelt(ctx: GoalContext, matches: (name: string) => boolean, atMost: number): TaskDescriptor | null {
+/** Split among the furnaces, as the bot stands there until the last one is done. */
+function smelt(ctx: GoalContext, matches: (name: string) => boolean, atMost = ctx.freeFurnaces.length * SMELTED_PER_COAL): TaskDescriptor | null {
   const input = ctx.stock.find(ctx.chests, matches, atMost);
   const count = input.reduce((sum, s) => sum + s.count, 0);
+  if (count === 0 || !ctx.chestPos) return null;
   const isCoal = (name: string) => name === 'coal' || name === 'charcoal';
-  const fuel = take(ctx, isCoal, Math.ceil(count / SMELTED_PER_COAL)) ?? take(ctx, isLog, Math.ceil(count / SMELTED_PER_LOG));
-  if (count === 0 || !fuel || !ctx.chestPos) return null;
-  return {
-    id: ctx.id, type: 'smelt',
-    params: { furnace: plain(furnaceSpot(toVec3(ctx.site.center))), input, fuel, chestPos: ctx.chestPos },
-  };
+  // Each furnace burns its own fuel, so with little of it fewer are used
+  for (let used = Math.min(ctx.freeFurnaces.length, Math.ceil(count / SMALLEST_LOAD)); used > 0; used--) {
+    const loadsWith = (perFuel: number): FurnaceLoad[] => ctx.freeFurnaces.slice(0, used).map((furnace, i) => {
+      const share = Math.floor(count / used) + (i < count % used ? 1 : 0);
+      return { furnace, count: share, fuelCount: Math.ceil(share / perFuel) };
+    });
+    for (const [isFuel, perFuel] of [[isCoal, SMELTED_PER_COAL], [isLog, SMELTED_PER_LOG]] as const) {
+      const loads = loadsWith(perFuel);
+      const fuel = take(ctx, isFuel, loads.reduce((sum, load) => sum + load.fuelCount, 0));
+      if (fuel) return { id: ctx.id, type: 'smelt', params: { loads, input, fuel, chestPos: ctx.chestPos } };
+    }
+  }
+  return null;
 }
 
 function toVec3({ x, y, z }: SerializedVec3): Vec3 { return new Vec3(x, y, z); }
@@ -128,12 +140,13 @@ export function taskForGoal(key: GoalKey, ctx: GoalContext): TaskDescriptor | nu
       return place(ctx, 'chest', spot ? [spot] : [], ctx.chests.length === 0 ? [] : logs(3), ctx.label);
     }
     case 'table':     return place(ctx, 'crafting_table', [tableSpot(center)], ctx.chests.length === 0 ? [] : logs(1));
-    case 'furnace':   return place(ctx, 'furnace', [furnaceSpot(center)], take(ctx, isNamed('cobblestone'), 8));
+    case 'furnace':   return place(ctx, 'furnace', furnaceSpots(center).slice(0, 1), take(ctx, isNamed('cobblestone'), 8));
+    case 'furnaces':  return place(ctx, 'furnace', furnaceSpots(center).slice(1), take(ctx, isNamed('cobblestone'), 24));
     case 'light':     return place(ctx, 'torch', torchSpots(center), take(ctx, isNamed('torch'), 4));
     case 'torches':   return make(ctx, 'torch', 4, allOf(take(ctx, n => n === 'coal' || n === 'charcoal', 1), logs(1)));
     case 'charcoal':  return logs(4) && smelt(ctx, isLog, 2);
-    case 'cook':      return smelt(ctx, isRawFood, COOKED_AT_ONCE);
-    case 'iron':      return smelt(ctx, isNamed('raw_iron'), IRON_AT_ONCE);
+    case 'cook':      return smelt(ctx, isRawFood);
+    case 'iron':      return smelt(ctx, isNamed('raw_iron'));
     case 'pickaxe':   return make(ctx, 'iron_pickaxe', 1, allOf(iron(3), logs(1)), true);
     case 'bucket':    return make(ctx, 'bucket', 1, iron(3));
     default:          return null; // gathered outside

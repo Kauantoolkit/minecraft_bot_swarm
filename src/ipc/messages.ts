@@ -81,6 +81,13 @@ export interface Supply {
   count: number;
 }
 
+/** What goes into one furnace. */
+export interface FurnaceLoad {
+  furnace: SerializedVec3;
+  count: number;
+  fuelCount: number;
+}
+
 export interface SerializedSite {
   center: SerializedVec3;
 }
@@ -111,7 +118,7 @@ export type TaskDescriptor =
   | { id: string; type: 'inspect';     params: { chestPos: SerializedVec3 } }
   | { id: string; type: 'make';         params: { itemName: string; count: number; supplies: Supply[]; /** Where the result goes, unless the bot keeps it. */ chestPos?: SerializedVec3 } }
   | { id: string; type: 'place';        params: { itemName: string; spots: SerializedVec3[]; center: SerializedVec3; supplies: Supply[]; /** For chests: what to register them under. */ storageLabel?: string } }
-  | { id: string; type: 'smelt';        params: { furnace: SerializedVec3; input: Supply[]; fuel: Supply[]; chestPos: SerializedVec3 } }
+  | { id: string; type: 'smelt';        params: { loads: FurnaceLoad[]; input: Supply[]; fuel: Supply[]; chestPos: SerializedVec3 } }
   | { id: string; type: 'recover';      params: { at: SerializedVec3 } }
   | { id: string; type: 'collect_wood'; params: { count: number; chestPos?: SerializedVec3; /** Where the colony last found trees. */ forest?: SerializedVec3 } }
   | { id: string; type: 'deposit';      params: { chestPos: SerializedVec3 } }

@@ -1,7 +1,8 @@
-import { Bot as MineflayerBot } from 'mineflayer';
+import { Bot as MineflayerBot, Furnace } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
+import type { FurnaceLoad } from '../../../ipc/messages';
 import { BaseSite, GROUNDS_RADIUS, isStairCell, YARD_HEIGHT, YARD_RADIUS } from '../../../domain/value-objects/BasePlan';
 import { MetaStore } from '../BotMeta';
 import { Ground, groundAt, hollowsUnder, isOutdoors } from '../surface';
@@ -195,34 +196,47 @@ export class BaseBehavior {
     if (mfBot.blockAt(spot)?.name !== itemName) throw new Error(`Could not place ${itemName} at ${spot}`);
   }
 
-  /** Smelts what the bot carries and waits for it. */
-  async smelt(domainBot: Bot, at: Vec3, input: string, fuel: string, count: number, fuelCount: number): Promise<void> {
+  /** Smelts what the bot carries, in all the furnaces at the same time, and waits for it. */
+  async smelt(domainBot: Bot, loads: FurnaceLoad[], input: string, fuel: string): Promise<void> {
     const mfBot = this.require(domainBot);
+    const idOf = (name: string) => mfBot.registry.itemsByName[name].id;
+    for (const { furnace: at, count, fuelCount } of loads) {
+      const furnace = await this.openFurnace(mfBot, at);
+      try {
+        // Left by somebody who had to go; what does not match would keep the new load out
+        if (furnace.outputItem()) await furnace.takeOutput();
+        if (furnace.inputItem() && furnace.inputItem().name !== input) await furnace.takeInput();
+        if (furnace.fuelItem() && furnace.fuelItem().name !== fuel) await furnace.takeFuel();
+        await furnace.putFuel(idOf(fuel), null, fuelCount);
+        await furnace.putInput(idOf(input), null, count);
+      } finally {
+        furnace.close();
+      }
+    }
+    for (const { furnace: at, count } of loads) {
+      const furnace = await this.openFurnace(mfBot, at);
+      try {
+        const deadline = Date.now() + (count + 2) * SMELT_MS;
+        while ((furnace.outputItem()?.count ?? 0) < count && Date.now() < deadline) {
+          throwIfCancelled(mfBot);
+          await sleep(500);
+        }
+        const output = furnace.outputItem();
+        if (!output) throw new Error(`Nothing came out of the furnace from ${input}`);
+        await furnace.takeOutput();
+        console.log(`[Base] ${domainBot.username}: ${output.count}x ${output.name} out of the furnace`);
+      } finally {
+        furnace.close();
+      }
+    }
+  }
+
+  private async openFurnace(mfBot: MineflayerBot, at: { x: number; y: number; z: number }): Promise<Furnace> {
     await goTo(mfBot, new goals.GoalNear(at.x, at.y, at.z, 2));
     await waitForPeace(mfBot);
-    const block = mfBot.blockAt(at);
+    const block = mfBot.blockAt(new Vec3(at.x, at.y, at.z));
     if (block?.name !== 'furnace') throw new Error('The furnace is gone');
-    const furnace = await mfBot.openFurnace(block);
-    try {
-      // Left by somebody who had to go; what does not match would keep the new load out
-      if (furnace.outputItem()) await furnace.takeOutput();
-      if (furnace.inputItem() && furnace.inputItem().name !== input) await furnace.takeInput();
-      if (furnace.fuelItem() && furnace.fuelItem().name !== fuel) await furnace.takeFuel();
-      const idOf = (name: string) => mfBot.registry.itemsByName[name].id;
-      await furnace.putFuel(idOf(fuel), null, fuelCount);
-      await furnace.putInput(idOf(input), null, count);
-      const deadline = Date.now() + (count + 2) * SMELT_MS;
-      while ((furnace.outputItem()?.count ?? 0) < count && Date.now() < deadline) {
-        throwIfCancelled(mfBot);
-        await sleep(500);
-      }
-      const output = furnace.outputItem();
-      if (!output) throw new Error(`Nothing came out of the furnace from ${input}`);
-      await furnace.takeOutput();
-      console.log(`[Base] ${domainBot.username}: ${output.count}x ${output.name} out of the furnace`);
-    } finally {
-      furnace.close();
-    }
+    return mfBot.openFurnace(block);
   }
 
   private require(domainBot: Bot): MineflayerBot {
