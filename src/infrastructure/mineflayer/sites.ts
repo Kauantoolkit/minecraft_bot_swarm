@@ -1,6 +1,6 @@
 import { Vec3 } from 'vec3';
 import {
-  BaseSite, gateSpots, isAtEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isStairCell, mustNotBreak, mustNotPlace, safeFooting,
+  BaseSite, gateSpots, isAtEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isStairCell, landingOf, mustNotBreak, mustNotPlace, safeFooting,
 } from '../../domain/value-objects/BasePlan';
 
 /** The bases of the colony, the same for every bot of this thread. */
@@ -42,6 +42,15 @@ export function isMoat(pos: Vec3): boolean {
 /** The base whose mine this is part of, if any. */
 export function mineAround(pos: Vec3): BaseSite | null {
   return sites.find(site => pos.y < site.center.y && isStairCell(site, pos)) ?? null;
+}
+
+/** The way into the base from here, as long as nobody is closer to it than this bot. */
+export function entranceBefore(own: Vec3, others: Vec3[], range: number): BaseSite | null {
+  const site = siteNear(own, range);
+  if (!site) return null;
+  if (isInsideWall(site.center, own)) return site;
+  const landing = landingOf(gateSpots(site.center)[0]);
+  return others.every(other => other.distanceTo(landing) > own.distanceTo(landing)) ? site : null;
 }
 
 /** With the wall of a base between the two. */
