@@ -62,24 +62,6 @@ export function torchSpots(center: Vec3): Vec3[] {
   return [[-5, -5], [5, -5], [-5, 5], [5, 5]].map(([x, z]) => center.offset(x, 0, z));
 }
 
-/** The strip the wall stands on, in the order of somebody walking around the base. */
-export function wallColumns(center: Vec3): Vec3[] {
-  const side = Array.from({ length: WALL_RADIUS * 2 }, (_, i) => i - WALL_RADIUS);
-  return [
-    ...side.map(i => center.offset(WALL_RADIUS, 0, i)),
-    ...side.map(i => center.offset(-i, 0, WALL_RADIUS)),
-    ...side.map(i => center.offset(-WALL_RADIUS, 0, -i)),
-    ...side.map(i => center.offset(i, 0, -WALL_RADIUS)),
-  ];
-}
-
-const clamp = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value));
-
-/** The place in the yard next to a column of the wall. */
-export function insideOf({ center }: BaseSite, column: Vec3): Vec3 {
-  const from = column.minus(center);
-  return center.offset(clamp(from.x, YARD_RADIUS), 0, clamp(from.z, YARD_RADIUS));
-}
 
 export function gateSpots(center: Vec3): Vec3[] {
   return GATE_LANES.map(z => center.offset(WALL_RADIUS, 0, z));
@@ -108,24 +90,6 @@ export function isEntrance({ center }: BaseSite, pos: Vec3): boolean {
     && from.y >= 0 && from.y < JUMP_ROOM;
 }
 
-/** What has to be empty for the jump, from the gate to where the run starts outside. */
-export function entranceRoom(center: Vec3): Vec3[] {
-  const cells: Vec3[] = [];
-  for (let height = JUMP_ROOM - 1; height >= 0; height--) {
-    for (const z of GATE_LANES) for (let x = WALL_RADIUS; x <= GROUNDS_RADIUS + 2; x++) cells.push(center.offset(x, height, z));
-  }
-  return cells;
-}
-
-/** The ground they jump from and land on, on both sides, down to the bottom of the moat, from the bottom up. */
-export function entranceFloor(center: Vec3): Vec3[] {
-  const cells: Vec3[] = [];
-  for (let depth = MOAT_DEPTH; depth > 0; depth--) {
-    for (const x of [GROUNDS_RADIUS + 2, GROUNDS_RADIUS + 1, WALL_RADIUS]) for (const z of GATE_LANES) cells.push(center.offset(x, -depth, z));
-  }
-  return cells;
-}
-
 /** A running jump over the moat, between a gate and the ground across from it. */
 export function isMoatJump(center: Vec3, from: Vec3, dir: { x: number; z: number }): boolean {
   if (dir.z !== 0) return false;
@@ -139,31 +103,6 @@ export function isMoatJump(center: Vec3, from: Vec3, dir: { x: number; z: number
 export function isAtEntrance(center: Position, pos: Position): boolean {
   const across = pos.x - center.x - WALL_RADIUS;
   return across > -1.5 && across < MOAT_WIDTH + 3 && Math.abs(pos.z - center.z - 1) < 1.5 && Math.abs(pos.y - center.y) < 2.5;
-}
-
-/** The columns of the moat dug from one place of the strip, the nearest first. */
-export function moatColumnsBy({ center }: BaseSite, column: Vec3): Vec3[] {
-  const from = column.minus(center);
-  const reach = (value: number) => (Math.abs(value) === WALL_RADIUS
-    ? Array.from({ length: MOAT_WIDTH + 1 }, (_, i) => value + Math.sign(value) * i)
-    : [value]);
-  return reach(from.x).flatMap(x => reach(from.z).map(z => center.offset(x, 0, z)))
-    .filter(outer => !outer.equals(column))
-    .sort((a, b) => a.distanceTo(column) - b.distanceTo(column));
-}
-
-/** What has to be empty in a column of the moat, from top to bottom. */
-export function moatCells(column: Vec3): Vec3[] {
-  const cells: Vec3[] = [];
-  for (let height = YARD_HEIGHT - 1; height >= -MOAT_DEPTH; height--) cells.push(column.offset(0, height, 0));
-  return cells;
-}
-
-/** What has to be built in a column of the wall, from the foundation up. Nothing over a gate, for the jump. */
-export function wallCells({ center }: BaseSite, column: Vec3): Vec3[] {
-  const isGateway = gateSpots(center).some(spot => spot.equals(column));
-  const heights = isGateway ? [] : Array.from({ length: WALL_HEIGHT }, (_, i) => i);
-  return [-1, ...heights].map(height => column.offset(0, height, 0));
 }
 
 /**
@@ -215,17 +154,6 @@ export function moatLadders(center: Vec3): MoatPiece[] {
   });
 }
 
-/** The outer side of the moat, from the ground down. */
-export function moatBank(center: Vec3): Vec3[] {
-  const edge = GROUNDS_RADIUS + 1;
-  const ring = SIDES.flatMap(outward => {
-    const along = new Vec3(-outward.z, 0, outward.x);
-    return Array.from({ length: GROUNDS_RADIUS * 2 + 1 }, (_, i) =>
-      center.plus(outward.scaled(edge)).plus(along.scaled(i - GROUNDS_RADIUS)));
-  });
-  return ring.flatMap(column => Array.from({ length: MOAT_DEPTH }, (_, i) => column.offset(0, -1 - i, 0)));
-}
-
 /**
  * The trapdoors over the moat, level with the ground. Monsters take an open one
  * for solid ground and fall in; without them they see the hole and stay on the
@@ -241,17 +169,6 @@ export function moatTraps(center: Vec3): MoatPiece[] {
       hang(stand.offset(-1, -1, 0), new Vec3(-1, 0, 0)),
     ];
   });
-}
-
-/** The columns right behind the outer bank, where a hole would catch the monsters before the moat does. */
-export function aroundMoat(center: Vec3): Vec3[] {
-  const from = GROUNDS_RADIUS + 2;
-  const to = from + 2;
-  const columns: Vec3[] = [];
-  for (let x = -to; x <= to; x++) {
-    for (let z = -to; z <= to; z++) if (Math.max(Math.abs(x), Math.abs(z)) >= from) columns.push(center.offset(x, 0, z));
-  }
-  return columns;
 }
 
 /** Every place level with the ground over the moat, where only the planned trapdoors go. */

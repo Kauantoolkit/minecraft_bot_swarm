@@ -19,6 +19,14 @@ export class Stock {
     this.chests.set(keyOf(position), { position, items, usedSlots });
   }
 
+  /** Promised to somebody who is on the way: nobody else can count on it. The next look at the chest tells what is really there. */
+  promise(supplies: Supply[]): void {
+    for (const { chestPos, itemName, count } of supplies) {
+      const chest = this.chests.get(keyOf(chestPos));
+      if (chest) chest.items = chest.items.map(item => (item.name === itemName ? { ...item, count: Math.max(0, item.count - count) } : item));
+    }
+  }
+
   hasSeen(position: SerializedVec3): boolean { return this.chests.has(keyOf(position)); }
 
   count(among: SerializedVec3[], matches: (name: string) => boolean): number {

@@ -7,6 +7,23 @@ import { Vec3 } from 'vec3';
 export const STAGES = ['yard', 'workshop', 'storage', 'light', 'moat', 'ladders', 'wall', 'gate', 'roof', 'traps', 'waterworks', 'lining', 'water'] as const;
 export type Stage = typeof STAGES[number];
 
+/** What has to stand before a stage starts. */
+const AFTER: Partial<Record<Stage, Stage[]>> = {
+  ladders: ['moat'],
+  wall: ['moat'], // it stands on the strip the moat is dug from
+  gate: ['wall'],
+  roof: ['wall'],
+  traps: ['ladders'], // a trap nobody can leave catches bots too
+  waterworks: ['moat', 'ladders'],
+  lining: ['moat', 'ladders', 'wall', 'roof'],
+  water: ['moat', 'waterworks', 'lining'],
+};
+
+/** The order of the work, the same for whoever gives it and for whoever does it. */
+export function isReady(stage: Stage, lacks: (stage: Stage) => boolean): boolean {
+  return (AFTER[stage] ?? []).every(earlier => !lacks(earlier));
+}
+
 /** What the plan wants in one cell. */
 export interface Part {
   /** Relative to the center of the base. */
@@ -107,7 +124,8 @@ export function judge(part: Part, block: Standing): 'right' | 'serves' | 'wrong'
   const isEmpty = block.boundingBox === 'empty' && block.name !== 'water' && block.name !== 'lava';
   if (name === 'air') {
     const isInMoat = part.at.y < 0 && Math.max(Math.abs(part.at.x), Math.abs(part.at.z)) > WALL;
-    return isEmpty || (isInMoat && block.name === 'water') ? 'right' : 'wrong';
+    // One the operator put there, with things inside
+    return isEmpty || block.name === 'chest' || (isInMoat && block.name === 'water') ? 'right' : 'wrong';
   }
   if (name === 'water') return block.name === 'water' && Number(block.getProperties().level) === 0 ? 'right' : 'wrong';
   if (name === 'dirt') return block.boundingBox === 'block' ? 'right' : 'wrong';

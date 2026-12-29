@@ -1,3 +1,4 @@
+import type { Stage } from '../domain/value-objects/Blueprint';
 import type { RelationshipData } from '../domain/value-objects/PlayerRelationship';
 
 // ── Shared types ─────────────────────────────────────────────────────────────
@@ -61,13 +62,20 @@ export const NO_TREES = 'No trees around here';
 /** This lane of the mine is dug all the way. */
 export const MINE_ENDED = 'This part of the mine is finished';
 
-/** The bot ran out of stone halfway; whoever comes next goes on from there. */
-export const WALL_UNFINISHED = 'The wall needs more stone';
-/** The same for the ladders and trapdoors of the moat. */
-export const MOAT_UNFINISHED = 'The moat needs more trapdoors';
-export const ROOF_UNFINISHED = 'The roof needs more slabs';
-/** The spring is gone or the channel has a hole. */
-export const WATER_LOST = 'The water of the moat is running out';
+/** What is different from the plan in one stage of the base. */
+export interface StageWork {
+  cells: number;
+  /** What it takes, by the name in the plan. */
+  items: Record<string, number>;
+}
+
+/** The base compared with its plan, as a bot sees it. */
+export interface Inspection {
+  work: Partial<Record<Stage, StageWork>>;
+  /** Those of the plan that are standing. */
+  chests: SerializedVec3[];
+  furnaces: SerializedVec3[];
+}
 
 /** Something to take from a chest before starting a job. */
 export interface Supply {
@@ -99,19 +107,22 @@ export type TaskDescriptor =
   | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
   | { id: string; type: 'mine';         params: { blockName: string; count: number; chestPos?: SerializedVec3 } }
   | { id: string; type: 'dig_mine';     params: { site: SerializedSite; /** Which side of the staircase. */ lane: number; count: number; /** Coal and wood for torches. */ supplies: Supply[] } }
-  | { id: string; type: 'raise_roof';   params: { site: SerializedSite; supplies: Supply[] } }
+  | { id: string; type: 'build';        params: {
+    site: SerializedSite;
+    stages: Stage[];
+    supplies: Supply[];
+    /** Made on the way there: how many of each it should end up with. */
+    makes: Array<{ itemName: string; count: number }>;
+    /** Nothing that has to be done from outside the wall. */
+    isIndoors: boolean;
+  } }
   | { id: string; type: 'keep_watch';   params: { site: SerializedSite } } // at the gate of a base; 'guard' is the manual order
-  | { id: string; type: 'fit_moat';     params: { site: SerializedSite; trapdoor: string; /** Wood for ladders and trapdoors. */ supplies: Supply[] } }
-  | { id: string; type: 'flood_moat';   params: { site: SerializedSite; /** A bucket, stone and torches. */ supplies: Supply[] } }
-  | { id: string; type: 'harvest_moat'; params: { site: SerializedSite } }
+  | { id: string; type: 'flood_moat';   params: { site: SerializedSite; /** A bucket. */ supplies: Supply[] } }
+  | { id: string; type: 'harvest_moat'; params: { site: SerializedSite; hasWater: boolean } }
   | { id: string; type: 'survey';       params: { near: SerializedVec3; /** Right there, and not in the best place around. */ isExact: boolean; /** Places that did not work out. */ rejected: SerializedVec3[] } }
-  | { id: string; type: 'level_yard';   params: { site: SerializedSite; /** Starts from the other end, to meet whoever began first. */ fromEnd: boolean } }
-  | { id: string; type: 'dig_moat';     params: { site: SerializedSite; /** Where to begin, from 0 to 1 of the way around. */ start: number } }
-  | { id: string; type: 'raise_wall';   params: { site: SerializedSite; start: number; supplies: Supply[] } }
   | { id: string; type: 'outfit';       params: { /** Armor and sword, made one by one and kept. */ pieces: string[]; supplies: Supply[] } }
   | { id: string; type: 'inspect';     params: { chestPos: SerializedVec3 } }
   | { id: string; type: 'make';         params: { itemName: string; count: number; supplies: Supply[]; /** Where the result goes, unless the bot keeps it. */ chestPos?: SerializedVec3 } }
-  | { id: string; type: 'place';        params: { itemName: string; spots: SerializedVec3[]; center: SerializedVec3; supplies: Supply[]; /** For chests: what to register them under. */ storageLabel?: string } }
   | { id: string; type: 'smelt';        params: { loads: FurnaceLoad[]; input: Supply[]; fuel: Supply[]; chestPos: SerializedVec3 } }
   | { id: string; type: 'recover';      params: { at: SerializedVec3 } }
   | { id: string; type: 'collect_wood'; params: { count: number; chestPos?: SerializedVec3; /** Where the colony last found trees. */ forest?: SerializedVec3 } }
@@ -185,7 +196,7 @@ export type WorkerToMainMsg =
   | { type: 'HIT_BY_PLAYER';  username: string }
   | { type: 'TERRAIN_SEEN';   cells: TerrainCell[] }
   | { type: 'CHAT_MSG';       username: string; message: string }
-  | { type: 'CHESTS_PLACED';  label: string; positions: SerializedVec3[] }
+  | { type: 'BASE_SEEN';      center: SerializedVec3; inspection: Inspection }
   | { type: 'CHEST_SEEN';     position: SerializedVec3; items: ItemSummary[]; usedSlots: number }
   | { type: 'SITE_FOUND';     center: SerializedVec3 }
   | { type: 'DIED';           position: SerializedVec3 }

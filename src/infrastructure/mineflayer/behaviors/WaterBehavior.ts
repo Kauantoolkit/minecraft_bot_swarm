@@ -4,15 +4,12 @@ import { Entity } from 'prismarine-entity';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { BaseSite, isInMoat, MOAT_DEPTH } from '../../../domain/value-objects/BasePlan';
-import { catchSpot, channelBy, killRoom, killWindow, ledge, springSpot } from '../../../domain/value-objects/Waterworks';
-import { WATER_LOST } from '../../../ipc/messages';
+import { catchSpot, killRoom, killWindow, ledge, springSpot } from '../../../domain/value-objects/Waterworks';
 import { MetaStore } from '../BotMeta';
 import { isMoat } from '../sites';
 import { HOSTILE_MOBS } from './constants';
-import { lightUp } from './lighting';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { fillCell, isSolid } from './placement';
-import { openingsAround, sealAround } from './sealing';
 import type { TravelBehavior } from './TravelBehavior';
 import { swingAt } from './weapons';
 
@@ -32,16 +29,11 @@ const REACH = 6;
 export class WaterBehavior {
   constructor(private readonly travel: TravelBehavior) {}
 
-  /** Digs the room and the channel and pours the water. Goes on from where whoever came before stopped. */
+  /** Pours the water into the channel, which has to be finished: through a hole it would all go down a cave. */
   async flood(domainBot: Bot, site: BaseSite): Promise<void> {
     const mfBot = this.require(domainBot);
-    await this.digRoom(mfBot, site.center);
-    if (!await this.shutWindow(mfBot, site.center)) throw new Error('The window over the moat cannot be closed');
-    if (holesInChannel(mfBot, site.center) > 0) await this.inMoat(mfBot, site, () => this.digChannel(mfBot, site.center));
     if (!isSource(mfBot, springSpot(site.center))) {
       await this.fetchWater(domainBot, site.center);
-      // Never into a channel with a hole: it would all go down a cave
-      if (holesInChannel(mfBot, site.center) > 0) throw new Error(WATER_LOST);
       await this.inMoat(mfBot, site, () => this.pour(mfBot, springSpot(site.center)));
     }
     console.log(`[Base] ${domainBot.username}: the water runs around the base`);
@@ -98,26 +90,6 @@ export class WaterBehavior {
     mfBot.removeListener('entityDead', onDead);
     if (caught().length === 0) await this.collect(mfBot, site.center);
     console.log(`[Base] ${domainBot.username}: ${kills} killed at the window of the moat`);
-    if (!isSource(mfBot, springSpot(site.center)) || holesInChannel(mfBot, site.center) > 0) throw new Error(WATER_LOST);
-  }
-
-  private async digRoom(mfBot: MineflayerBot, center: Vec3): Promise<void> {
-    const places = killRoom(center);
-    const own = [...places.flatMap(place => place.cells), ...killWindow(center)];
-    const isOwn = (cell: Vec3) => cell.y >= center.y || own.some(other => other.equals(cell));
-    let from = center.offset(2, 0, places[0].feet.z - center.z);
-    for (const { feet, cells } of places) {
-      const work = cells.filter(cell => isSolid(mfBot.blockAt(cell)));
-      if (work.length > 0 || openingsAround(mfBot, cells, isOwn).length > 0) {
-        if (!await goTo(mfBot, new goals.GoalBlock(from.x, from.y, from.z), 20_000)) throw new Error('Could not get down to the room of the moat');
-        await sealAround(mfBot, cells, isOwn);
-        for (const cell of work) await dig(mfBot, cell);
-        await sealAround(mfBot, cells, isOwn);
-      }
-      from = feet;
-    }
-    if (!await goTo(mfBot, new goals.GoalBlock(from.x, from.y, from.z), 20_000)) throw new Error('Could not get down to the room of the moat');
-    await lightUp(mfBot);
   }
 
   /** Leaves the gap a sword goes through. */
@@ -133,23 +105,6 @@ export class WaterBehavior {
     // Against the block over it, or the slab would go on the lower half
     await mfBot.placeBlock(mfBot.blockAt(lintel)!, new Vec3(0, -1, 0)).catch(() => {});
     return isShut();
-  }
-
-  /** From the dry ledge, all the way around. Water must not find a way out through an old tunnel or a cave. */
-  private async digChannel(mfBot: MineflayerBot, center: Vec3): Promise<void> {
-    const start = mfBot.entity.position.floored();
-    const spots = ledge(center);
-    const nearest = spots.reduce((best, spot, i) => (spot.distanceTo(start) < spots[best].distanceTo(start) ? i : best), 0);
-    for (const spot of [...spots.slice(nearest), ...spots.slice(0, nearest)]) {
-      const { dig: cells, shell } = channelBy(center, spot);
-      if (!await walkTo(mfBot, spot)) throw new Error(`Could not walk along the moat to (${spot.x},${spot.z})`);
-      const plug = async () => { for (const cell of shell) if (!isSolid(mfBot.blockAt(cell))) await fillCell(mfBot, cell); };
-      await plug(); // while the earth of the channel is still there to put it against
-      for (const cell of cells) await dig(mfBot, cell);
-      await plug();
-    }
-    const holes = holesInChannel(mfBot, center);
-    if (holes > 0) throw new Error(`The channel of the moat has ${holes} places to finish`);
   }
 
   /** With none in sight it goes one way after the other, coming back to the base in between. */
@@ -248,13 +203,6 @@ export class WaterBehavior {
 
 function distance(mfBot: MineflayerBot, entity: Entity): number {
   return entity.position.distanceTo(mfBot.entity.position);
-}
-
-/** Blocks still to dig or to close for the water to make it all the way around. */
-function holesInChannel(mfBot: MineflayerBot, center: Vec3): number {
-  return ledge(center).map(spot => channelBy(center, spot)).reduce((sum, { dig: cells, shell }) => sum
-    + cells.filter(cell => isSolid(mfBot.blockAt(cell))).length
-    + shell.filter(cell => !isSolid(mfBot.blockAt(cell))).length, 0);
 }
 
 /** Water under the open sky or in a cave, but never that of the moat. The nearest first. */

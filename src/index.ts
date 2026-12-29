@@ -70,21 +70,6 @@ async function main(): Promise<void> {
   const webServer   = new WebServer(repository, controller, adapter, cmd => cmdListener.dispatch(cmd), config.web.port, orchestrator);
   console.log(`[Main] Web debug UI configured on port ${config.web.port}.`);
 
-  // When a bot autonomously builds and places chests, register them and
-  // set the storage position so the Orchestrator can start assigning deposits.
-  adapter.on('chests_placed', (
-    _botId: string,
-    label: string,
-    positions: Array<{ x: number; y: number; z: number }>,
-  ) => {
-    const added = storage.registerMany(label, positions);
-    console.log(`[Main] ${added} chest(s) auto-registered under "${label}"`);
-    if (positions.length > 0 && !orchestrator.getState().storagePos) {
-      orchestrator.setStoragePos(positions[0].x, positions[0].y, positions[0].z);
-      console.log(`[Main] Storage pos set to first placed chest: (${positions[0].x}, ${positions[0].y}, ${positions[0].z})`);
-    }
-  });
-
   adapter.on('hit_by_player', (_botId: string, username: string) => {
     const isBot = repository.findAll().some(bot => bot.username === username);
     if (!isBot) controller.relations.holdGrudge(username);

@@ -13,7 +13,7 @@ export interface Base {
   isPlanned?: boolean;
   /** The operator picked the place, so it is not traded for a better one. */
   isChosen?: boolean;
-  /** Parts of the plan that are finished: yard, table, furnace, light. */
+  /** What cannot be seen by looking at it: that it was once closed, the mine reached the bottom, the moat was emptied today. */
   built?: string[];
 }
 
@@ -150,6 +150,8 @@ export class Colony {
       const saved = JSON.parse(fs.readFileSync(PERSIST_FILE, 'utf8')) as SavedColony;
       this.current = saved.base ?? saved.bases?.[0];
       this.nextSpot = saved.nextSpot;
+      // From when each part was marked by whoever built it
+      if (this.current?.built?.includes('gate')) this.current.built = ['closed', ...this.current.built.filter(part => part === 'mine')];
       for (const botId of saved.residents ?? Object.keys(saved.homes ?? {})) this.residents.add(botId);
       console.log(`[Colony] Loaded ${this.current ? 'the base' : 'no base'} from colony.json`);
     } catch {

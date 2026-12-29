@@ -1,9 +1,10 @@
+import { basePlan, isReady, Stage, STAGES } from '../domain/value-objects/Blueprint';
+import type { StageWork } from '../ipc/messages';
 import { isEdible, isFuel, isLog, isRawFood } from '../domain/value-objects/CarryPolicy';
 
+/** Stages of the base go by their own name. */
 export type GoalKey =
-  | 'level' | 'chest' | 'food' | 'wood' | 'stone' | 'table' | 'furnace' | 'furnaces' | 'cook' | 'charcoal' | 'torches' | 'light'
-  | 'roof' | 'traps' | 'moat' | 'wall' | 'gate' | 'ore' | 'iron' | 'pickaxe' | 'bucket' | 'outfit'
-  | 'water' | 'harvest';
+  | Stage | 'food' | 'wood' | 'stone' | 'cook' | 'charcoal' | 'torches' | 'ore' | 'iron' | 'pickaxe' | 'bucket' | 'outfit' | 'harvest';
 
 export interface Goal {
   key: GoalKey;
@@ -20,33 +21,38 @@ export interface BaseStatus {
   ingotsToOutfit: number;
   chests: number;
   freeSlots: number;
-  built: ReadonlySet<string>;
+  /** What is different from the plan, or null while nobody at home has looked. */
+  work: Partial<Record<Stage, StageWork>> | null;
+  /** The wall was closed once: from then on, whatever is missing was destroyed. */
+  isClosed: boolean;
+  /** Somebody already emptied the moat today. */
+  isHarvested: boolean;
   stored(matches: (name: string) => boolean): number;
 }
 
 /** Seconds of work at the yard with what is in the chest, and everybody gains from it. */
-export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['level', 'table', 'chest', 'furnace', 'furnaces', 'light', 'torches', 'charcoal']);
+export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'workshop', 'storage', 'light', 'torches', 'charcoal']);
 /** Digging stone, which by hand takes for ever and drops nothing. */
-export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore']);
+export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore', 'waterworks', 'lining']);
+/** What closes the base. While any of it is missing everybody in there is in danger. */
+export const DEFENSES: readonly Stage[] = ['yard', 'moat', 'ladders', 'wall', 'gate', 'roof', 'traps', 'light'];
+/** Those that can be built from behind the wall. */
+export const INDOOR_STAGES: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'workshop', 'storage', 'light', 'wall', 'gate', 'roof']);
 
 export const COOKED_AT_ONCE = 8;
 /** One for each bot that fits in the mine, before the iron goes to armor. */
 const MINERS = 2;
 /** One for each side of the base. */
-export const MAX_BUILDERS = 4;
+const MAX_BUILDERS = 4;
 /** Less than this is not worth a trip around the wall. */
-export const WALL_LOAD = 32;
-/** Stone for the slabs of half a roof. */
-export const ROOF_LOAD = 48;
-/** For the window over the moat and the holes of the channel. */
-export const WATER_STONE = 24;
+const WALL_LOAD = 32;
+const ROOF_LOAD = 48;
+/** Tools and furnaces come first, and there is a lot of ground to change for stone. */
+const LINING_LOAD = 96;
 const TORCHES = 4;
-/** Three furnaces, and something left for tools. */
-const MORE_FURNACES_STONE = 32;
-/** Wood for all the ladders and trapdoors of a moat, and a table to make them on. */
-export const TRAP_LOGS = 14;
 /** Armor and tools for a few more bots; whoever has nothing else to do digs for it. */
 const IRON_RESERVE = 128;
+const FURNACES = basePlan().parts.filter(({ name }) => name === 'furnace').length;
 const isNamed = (...names: string[]) => (name: string) => names.includes(name);
 
 /**
@@ -56,16 +62,25 @@ const isNamed = (...names: string[]) => (name: string) => names.includes(name);
  * Nothing is asked for before what it depends on, or past what the next stages use.
  */
 export function goalsOf(base: BaseStatus): Goal[] {
-  const { built, members, stored } = base;
+  const { work, members, stored } = base;
   const goals: Goal[] = [];
-  const want = (key: GoalKey, workers: number, isNeeded: boolean) => { if (isNeeded) goals.push({ key, workers }); };
+  const lacks = (stage: Stage) => !work || !!work[stage];
+  const isStage = (key: GoalKey): key is Stage => (STAGES as readonly GoalKey[]).includes(key);
+  const want = (key: GoalKey, workers: number, isNeeded: boolean) => {
+    if (isNeeded && (!isStage(key) || (work && lacks(key) && isReady(key, lacks)))) goals.push({ key, workers });
+  };
+  const missing = (stage: Stage, name: string) => (work ? work[stage]?.items[name] ?? 0 : Infinity);
 
-  want('level', 2, !built.has('yard'));
+  // Before anything else, what a creeper took
+  if (base.isClosed) for (const stage of DEFENSES) want(stage, 2, true);
+  else want('yard', 2, true);
+
+  const hasTable = missing('workshop', 'crafting_table') === 0;
   // A chest placed before the ground is level can end up buried in it
   if (base.chests === 0) {
     // The table goes first, and the chest is made on it
-    want('table', 1, built.has('yard') && !built.has('table'));
-    want('chest', 1, built.has('yard') && built.has('table'));
+    want('workshop', 1, !lacks('yard') && !hasTable);
+    want('storage', 1, !lacks('yard') && hasTable);
     want('wood', members, true);
     return goals;
   }
@@ -78,14 +93,13 @@ export function goalsOf(base: BaseStatus): Goal[] {
   const rawIron = stored(isNamed('raw_iron'));
   const ingots = stored(isNamed('iron_ingot'));
   const buckets = stored(name => name.endsWith('bucket'));
-  const hasFurnace = built.has('furnace');
-  const isLit = built.has('light');
+  const hasFurnace = missing('workshop', 'furnace') < FURNACES;
+  const isLit = !lacks('light');
   const hasFuel = stored(isFuel) >= 6;
 
-  want('chest', 1, base.freeSlots < 8 && logs >= 3);
-  want('table', 1, !built.has('table') && logs >= 1);
-  want('furnace', 1, !hasFurnace && built.has('table') && stone >= 8);
-  want('light', 1, !isLit && torches >= TORCHES);
+  want('storage', 1, base.freeSlots < 8 && logs >= 3);
+  want('workshop', 1, hasTable ? !hasFurnace && stone >= 8 : logs >= 1);
+  want('light', 1, torches >= TORCHES);
   want('torches', 1, !isLit && torches < TORCHES && coal >= 1 && logs >= 1);
   want('charcoal', 1, hasFurnace && !isLit && torches < TORCHES && coal === 0 && logs >= 4);
   // One down in the mine, one at the trees and the others at the moat, until there is a furnace and light.
@@ -95,37 +109,38 @@ export function goalsOf(base: BaseStatus): Goal[] {
   want('wood', isLit ? 2 : 1, logs < 16);
   want('cook', 1, hasFurnace && hasFuel && stored(isRawFood) >= COOKED_AT_ONCE);
   if (!isLit) {
-    want('moat', 2, !built.has('moat'));
+    want('moat', 2, true);
     // With everybody at work and still a pair of hands left
     want('wood', 2, logs < 32);
     want('stone', 2, stone < 48);
     return goals;
   }
 
-  want('furnaces', 1, hasFurnace && !built.has('furnaces') && stone >= MORE_FURNACES_STONE);
+  want('workshop', 1, hasFurnace && missing('workshop', 'furnace') > 0 && stone >= 32);
 
-  // The wall stands on the strip the moat is dug from, so the moat comes first
-  const hasMoat = built.has('moat');
-  want('moat', MAX_BUILDERS, !hasMoat);
+  want('moat', MAX_BUILDERS, true);
   // Before the wall: until the ladders are there, nobody who falls in gets out
-  want('traps', 1, hasMoat && !built.has('traps') && logs >= TRAP_LOGS);
-  want('wall', 2, hasMoat && !built.has('wall') && stone >= WALL_LOAD);
-  want('gate', 1, hasMoat && !built.has('gate') && built.has('wall') && logs >= 3);
+  want('ladders', 1, logs >= 2);
+  want('wall', 2, stone >= WALL_LOAD);
+  want('gate', 1, logs >= 2);
+  want('roof', 1, stone >= ROOF_LOAD);
+  want('traps', 1, logs >= 3);
 
-  want('roof', 1, built.has('wall') && built.has('gate') && !built.has('roof') && stone >= ROOF_LOAD);
-
-  const hasWater = built.has('water');
-  want('harvest', 1, hasWater && !built.has('harvest'));
-  want('water', 1, built.has('traps') && built.has('gate') && !hasWater && buckets > 0 && stone >= WATER_STONE);
+  const isFort = DEFENSES.every(stage => !lacks(stage));
+  want('harvest', 1, base.isClosed && !lacks('moat') && !base.isHarvested);
+  want('waterworks', 2, isFort && stone >= WALL_LOAD);
+  want('water', 1, isFort && buckets > 0);
 
   want('iron', 1, rawIron >= 3 && hasFuel);
-  want('bucket', 1, ingots >= 3 && buckets === 0 && !hasWater && base.ironPickaxes > 0);
+  want('bucket', 1, ingots >= 3 && buckets === 0 && lacks('water') && base.ironPickaxes > 0);
   // These make the rest of the iron come faster
   want('pickaxe', 1, ingots >= 3 && logs >= 1 && base.ironPickaxes < Math.min(MINERS, members));
   want('outfit', 2, ingots >= 2 && logs >= 1 && base.ingotsToOutfit > 0);
   want('pickaxe', 1, ingots >= 3 && logs >= 1 && base.ironPickaxes < members);
   const ironWanted = (members - base.ironPickaxes) * 3 + base.ingotsToOutfit + (buckets === 0 ? 3 : 0);
   want('ore', Math.max(2, members - 3), rawIron + ingots < ironWanted);
+
+  want('lining', 2, isFort && !lacks('waterworks') && stone >= LINING_LOAD);
 
   // Reserves for whoever arrives and for the next constructions
   want('wood', 2, logs < 64);

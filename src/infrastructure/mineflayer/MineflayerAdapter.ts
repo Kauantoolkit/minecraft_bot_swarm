@@ -1,7 +1,7 @@
 import mineflayer, { Bot as MineflayerBot } from 'mineflayer';
 import { stayOutdoors } from './surface';
 import type { BotView } from '../web/BotView';
-import type { FurnaceLoad, Supply } from '../../ipc/messages';
+import type { FurnaceLoad, Inspection, Supply } from '../../ipc/messages';
 import { Bot } from '../../domain/entities/Bot';
 import { BotState } from '../../domain/value-objects/BotState';
 import { ConnectionOptions } from '../network/NetworkProvider';
@@ -25,6 +25,7 @@ import { MiningBehavior, DepositFn } from './behaviors/MiningBehavior';
 import { ChestSeenFn, StorageBehavior } from './behaviors/StorageBehavior';
 import { BaseBehavior } from './behaviors/BaseBehavior';
 import type { BaseSite } from '../../domain/value-objects/BasePlan';
+import type { Stage } from '../../domain/value-objects/Blueprint';
 import { CraftingBehavior } from './behaviors/CraftingBehavior';
 import { SurvivalBehavior } from './behaviors/SurvivalBehavior';
 import { keepAfloat, watchBreath } from './behaviors/BreathBehavior';
@@ -33,7 +34,7 @@ import { breakFree } from './behaviors/breakFree';
 import { climbDownTree } from './behaviors/treetop';
 import { ChaseBehavior } from './behaviors/ChaseBehavior';
 import { WaterBehavior } from './behaviors/WaterBehavior';
-import { EntranceBehavior } from './behaviors/EntranceBehavior';
+import { BuildBehavior } from './behaviors/BuildBehavior';
 import { FortBehavior } from './behaviors/FortBehavior';
 import { wearBestArmor } from './behaviors/armor';
 import { watchGates } from './behaviors/gates';
@@ -60,7 +61,7 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly miningBehavior    = new MiningBehavior();
   private readonly baseBehavior      = new BaseBehavior();
   private readonly fortBehavior      = new FortBehavior();
-  private readonly entranceBehavior  = new EntranceBehavior();
+  private readonly buildBehavior     = new BuildBehavior();
   private readonly storageBehavior: StorageBehavior;
   private readonly craftingBehavior  = new CraftingBehavior();
   private readonly survivalBehavior  = new SurvivalBehavior(
@@ -271,24 +272,17 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.miningBehavior.collect(domainBot, blockName, count, this.depositTo(chestPos));
   }
 
-  mendEntrance(domainBot: Bot): Promise<void> {
-    return this.entranceBehavior.mend(domainBot);
+  /** The base compared with its plan, or null when part of it is out of sight. */
+  inspectBase(domainBot: Bot, site: BaseSite): Inspection | null {
+    return MetaStore.mfBot(domainBot)?.entity ? this.buildBehavior.inspect(domainBot, site) : null;
   }
 
-  missingInRoof(domainBot: Bot, site: BaseSite): number {
-    return this.fortBehavior.missingInRoof(domainBot, site);
+  build(domainBot: Bot, site: BaseSite, stages: readonly Stage[], isIndoors: boolean): Promise<number> {
+    return this.buildBehavior.build(domainBot, site, stages, isIndoors);
   }
 
-  raiseRoof(domainBot: Bot, site: BaseSite): Promise<void> {
-    return this.fortBehavior.raiseRoof(domainBot, site);
-  }
-
-  missingInMoat(domainBot: Bot, site: BaseSite): { ladders: number; traps: number } {
-    return this.fortBehavior.missingInMoat(domainBot, site);
-  }
-
-  fitOutMoat(domainBot: Bot, site: BaseSite, trapdoor: string): Promise<void> {
-    return this.fortBehavior.fitOutMoat(domainBot, site, trapdoor);
+  clearMoat(domainBot: Bot, site: BaseSite): Promise<void> {
+    return this.fortBehavior.clearMoat(domainBot, site);
   }
 
   sweepMoat(domainBot: Bot, site: BaseSite): Promise<void> {
@@ -355,26 +349,10 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.survivalBehavior.walkToWood(domainBot, tree => this.travelBehavior.travelTo(domainBot, tree, 12));
   }
 
-  levelYard(domainBot: Bot, site: BaseSite, fromEnd: boolean): Promise<void> {
-    return this.baseBehavior.levelYard(domainBot, site, fromEnd);
-  }
-
-  digMoat(domainBot: Bot, site: BaseSite, start: number): Promise<void> {
-    return this.fortBehavior.digMoat(domainBot, site, start);
-  }
-
-  raiseWall(domainBot: Bot, site: BaseSite, start: number): Promise<void> {
-    return this.fortBehavior.raiseWall(domainBot, site, start);
-  }
-
   /** Puts on the best armor it carries. */
   async wearArmor(domainBot: Bot): Promise<void> {
     const mfBot = domainBot.handle as MineflayerBot | null;
     if (mfBot) await wearBestArmor(mfBot);
-  }
-
-  placeAt(domainBot: Bot, itemName: string, spot: Vec3, center: Vec3): Promise<void> {
-    return this.baseBehavior.placeAt(domainBot, itemName, spot, center);
   }
 
   smelt(domainBot: Bot, loads: FurnaceLoad[], input: string, fuel: string): Promise<void> {

@@ -5,7 +5,8 @@ import type { Item } from 'prismarine-item';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import type { BaseSite } from '../../../domain/value-objects/BasePlan';
-import { basePlan, judge, Part, Stage, STAGES } from '../../../domain/value-objects/Blueprint';
+import { basePlan, isReady, judge, Part, Stage, STAGES } from '../../../domain/value-objects/Blueprint';
+import type { Inspection } from '../../../ipc/messages';
 import { MetaStore } from '../BotMeta';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
 
@@ -32,25 +33,8 @@ const PLUGS = ['dirt', 'cobblestone'];
 const AROUND = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].map(([x, y, z]) => new Vec3(x, y, z));
 const FACING: Record<string, Vec3> = { east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0), south: new Vec3(0, 0, 1), north: new Vec3(0, 0, -1) };
 
-/** What has to stand before a stage starts. */
-const AFTER: Partial<Record<Stage, Stage[]>> = {
-  ladders: ['moat'],
-  traps: ['ladders'], // a trap nobody can leave catches bots too
-  waterworks: ['moat', 'ladders'],
-  lining: ['moat', 'ladders', 'wall', 'roof'],
-  water: ['moat', 'waterworks', 'lining'],
-};
-
 type Flaw = { part: Part; cell: Vec3; block: Block; stage: Stage };
 type Act = 'dig' | 'swap' | 'place' | 'open' | 'plug';
-
-/** The difference between the base and its plan. */
-export interface Inspection {
-  /** Cells to work on, by stage. */
-  flaws: Partial<Record<Stage, number>>;
-  /** Items it takes, by the name in the plan. */
-  bill: Record<string, number>;
-}
 
 /**
  * Makes a base like its blueprint. There is one loop for everything: see what
@@ -63,14 +47,16 @@ export class BuildBehavior {
     const mfBot = this.require(domainBot);
     const found = flawsOf(mfBot, site);
     if (!found) return null;
-    const flaws: Inspection['flaws'] = {};
-    const bill: Inspection['bill'] = {};
+    const work: Inspection['work'] = {};
     for (const flaw of found) {
-      flaws[flaw.stage] = (flaws[flaw.stage] ?? 0) + 1;
+      const stage = work[flaw.stage] ??= { cells: 0, items: {} };
       const { name } = flaw.part;
-      if (name !== 'air' && actFor(flaw) !== 'open') bill[name] = (bill[name] ?? 0) + 1;
+      stage.cells++;
+      if (name !== 'air' && actFor(flaw) !== 'open') stage.items[name] = (stage.items[name] ?? 0) + 1;
     }
-    return { flaws, bill };
+    const standing = (name: string) => basePlan().parts.filter(part => part.name === name).map(part => site.center.plus(part.at))
+      .filter(cell => mfBot.blockAt(cell)?.name === name).map(({ x, y, z }) => ({ x, y, z }));
+    return { work, chests: standing('chest'), furnaces: standing('furnace') };
   }
 
   /**
@@ -102,7 +88,7 @@ export class BuildBehavior {
         const left = new Set(found.map(({ stage }) => stage));
         // The ladders are the way out of there
         runtime.workingInMoat = !isIndoors && begun.has('waterworks') && stages.some(stage => ['moat', 'waterworks', 'lining', 'water'].includes(stage));
-        for (const stage of STAGES) if ((AFTER[stage] ?? []).every(earlier => !left.has(earlier))) begun.add(stage);
+        for (const stage of STAGES) if (isReady(stage, earlier => left.has(earlier))) begun.add(stage);
         const work = found.filter(flaw => stages.includes(flaw.stage) && begun.has(flaw.stage)
           && (!isIndoors || isInside(flaw.part)) && canDo(mfBot, flaw));
         const fresh = work.filter(flaw => !isResting(flaw));
@@ -216,8 +202,10 @@ function actFor({ part, block, stage }: Flaw): Act {
 
 function isInside({ at }: Part): boolean { return Math.max(Math.abs(at.x), Math.abs(at.z)) <= 6 && at.y >= -1; }
 
-function itemFor(mfBot: MineflayerBot, { name }: Part): Item | undefined {
+function itemFor(mfBot: MineflayerBot, { name, at }: Part): Item | undefined {
   const items = mfBot.inventory.items();
+  // Under the ground earth holds just as well, until there is stone to spare
+  if (name === 'cobblestone' && at.y < 0) return items.find(item => item.name === name) ?? items.find(item => item.name === 'dirt');
   if (name === 'water') return items.find(item => item.name === 'water_bucket');
   if (name === 'dirt') return PLUGS.map(plug => items.find(item => item.name === plug)).find(Boolean);
   const wood = /_(fence_gate|trapdoor)$/.exec(name)?.[0];
@@ -231,7 +219,7 @@ function canDo(mfBot: MineflayerBot, flaw: Flaw): boolean {
     case 'plug': return isStill(block) && !!itemFor(mfBot, { ...part, name: 'dirt' });
     case 'swap':
     case 'dig': {
-      if (stage === 'lining' && !itemFor(mfBot, part)) return false;
+      if (stage === 'lining' && itemFor(mfBot, part)?.name !== part.name) return false;
       if (!block.diggable) return false;
       return !AROUND.some(side => isLiquid(mfBot.blockAt(cell.plus(side))) && !isInTheWater(part, side));
     }

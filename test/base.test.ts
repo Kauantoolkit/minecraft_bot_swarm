@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Vec3 } from 'vec3';
+import {
+  chestSpots, furnaceSpots, gateSpots, isInMoat, isInsideWall, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+} from '../src/domain/value-objects/BasePlan';
+import { basePlan, judge, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
+import { springSpot } from '../src/domain/value-objects/Waterworks';
+import { countWhere } from '../src/domain/value-objects/CarryPolicy';
+import type { ItemSummary, StageWork } from '../src/ipc/messages';
+import { taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
+import { BaseStatus, DEFENSES, goalsOf } from '../src/orchestrator/goals';
+import { Stock } from '../src/orchestrator/Stock';
+
+const O = new Vec3(0, 0, 0);
+const plan = basePlan();
+const at = (name: string) => plan.parts.filter(part => part.name.endsWith(name)).map(part => part.at.toString()).sort();
+const spots = (cells: Vec3[]) => cells.map(String).sort();
+const block = (name: string, properties: Record<string, unknown> = {}, isSolid = true): Standing =>
+  ({ name, boundingBox: isSolid ? 'block' : 'empty', getProperties: () => properties });
+
+test('the schematic has everything where the bots look for it', () => {
+  assert.deepEqual(at('chest'), spots(chestSpots(O)));
+  assert.deepEqual(at('furnace'), spots(furnaceSpots(O)));
+  assert.deepEqual(at('crafting_table'), spots([tableSpot(O)]));
+  assert.deepEqual(at('torch'), spots(torchSpots(O)));
+  assert.deepEqual(at('_fence_gate'), spots(gateSpots(O)));
+  assert.deepEqual(at('ladder'), spots(moatLadders(O).map(piece => piece.cell)));
+  assert.deepEqual(at('_trapdoor'), spots(moatTraps(O).map(piece => piece.cell)));
+  assert.deepEqual(at('water'), spots([springSpot(O)]));
+  for (const cell of roofCells(O)) assert.equal(plan.wantedAt(cell)?.name, 'cobblestone_slab');
+});
+
+test('the moat of the schematic is the one bots stay out of', () => {
+  for (const { at: cell, name } of plan.parts) {
+    const isHole = isInMoat({ center: O }, cell);
+    if (isHole) assert.match(name, /^(air|water|ladder)$|_trapdoor$/, `${cell} is ${name}`);
+  }
+});
+
+test('only what the plan asks for is right', () => {
+  const part = (cell: Vec3) => plan.wantedAt(cell) as Part;
+  const wall = part(new Vec3(-6, 1, 0));
+  assert.equal(judge(wall, block('cobblestone')), 'right');
+  assert.equal(judge(wall, block('dirt')), 'wrong');
+  assert.equal(judge(wall, block('air', {}, false)), 'wrong');
+  const bank = part(new Vec3(-9, -2, 0));
+  assert.equal(judge(bank, block('stone')), 'serves');
+  assert.equal(judge(bank, block('sand')), 'wrong');
+  const [trap] = moatTraps(O).map(piece => part(piece.cell));
+  assert.equal(judge(trap, block('spruce_trapdoor', { open: true, half: 'top' })), 'right');
+  assert.equal(judge(trap, block('spruce_trapdoor', { open: false, half: 'top' })), 'wrong');
+});
+
+const everything = (): Partial<Record<typeof STAGES[number], StageWork>> => {
+  const work: Partial<Record<typeof STAGES[number], StageWork>> = {};
+  for (const { stage, name } of plan.parts) {
+    const entry = work[stage] ??= { cells: 0, items: {} };
+    entry.cells++;
+    if (name !== 'air') entry.items[name] = (entry.items[name] ?? 0) + 1;
+  }
+  return work;
+};
+const base = (stored: ItemSummary[], over: Partial<BaseStatus> = {}): BaseStatus => ({
+  members: 6, ironPickaxes: 0, ingotsToOutfit: 100, chests: 1, freeSlots: 20, work: everything(), isClosed: false, isHarvested: true,
+  stored: matches => countWhere(stored, matches), ...over,
+});
+const keys = (status: BaseStatus) => goalsOf(status).map(goal => goal.key);
+
+test('a new base starts with the yard, and the table goes before the chest', () => {
+  assert.equal(keys(base([], { chests: 0 }))[0], 'yard');
+  const { yard, ...leveled } = everything();
+  assert.ok(yard);
+  assert.deepEqual(keys(base([], { chests: 0, work: leveled })), ['workshop', 'wood']);
+  const { crafting_table: _, ...furnaces } = leveled.workshop!.items;
+  const withTable = { ...leveled, workshop: { cells: 4, items: furnaces } };
+  assert.deepEqual(keys(base([], { chests: 0, work: withTable })), ['storage', 'wood']);
+});
+
+test('nothing is built while nobody has seen the base', () => {
+  const stages = new Set<string>(STAGES);
+  assert.deepEqual(keys(base([{ name: 'cobblestone', count: 500 }, { name: 'oak_log', count: 64 }], { work: null })).filter(key => stages.has(key)), []);
+});
+
+test('nothing is asked for before what it stands on', () => {
+  const work = { moat: { cells: 3, items: {} }, ladders: { cells: 3, items: { ladder: 3 } }, traps: { cells: 4, items: { oak_trapdoor: 4 } } };
+  const asked = keys(base([{ name: 'oak_log', count: 64 }], { isClosed: true, work }));
+  assert.ok(asked.includes('moat') && !asked.includes('ladders') && !asked.includes('traps'));
+});
+
+test('the same stone is not promised to two bots', () => {
+  const chest = { x: 0, y: 0, z: 0 };
+  const stock = new Stock();
+  stock.see(chest, [{ name: 'cobblestone', count: 100 }], 2);
+  stock.promise(stock.find([chest], name => name === 'cobblestone', 80));
+  assert.equal(stock.count([chest], () => true), 20);
+});
+
+test('what a creeper takes comes before any other work', () => {
+  const work = { moat: { cells: 31, items: { cobblestone: 24 } }, traps: { cells: 4, items: { oak_trapdoor: 4 } } };
+  assert.deepEqual(keys(base([{ name: 'cobblestone', count: 200 }], { isClosed: true, work })).slice(0, 2), ['moat', 'traps']);
+});
+
+test('no iron is spent on water before the base is closed', () => {
+  const stored = [{ name: 'water_bucket', count: 1 }, { name: 'cobblestone', count: 500 }];
+  for (const stage of DEFENSES) assert.ok(!keys(base(stored, { work: { [stage]: { cells: 1, items: {} }, water: { cells: 1, items: {} } } })).includes('water'));
+  assert.ok(keys(base(stored, { work: { water: { cells: 1, items: {} } } })).includes('water'));
+});
+
+const context = (stored: ItemSummary[], work: GoalContext['work'], bag: ItemSummary[] = []): GoalContext => {
+  const chest = { x: 0, y: 0, z: 0 };
+  const stock = new Stock();
+  stock.see(chest, stored, stored.length);
+  return {
+    id: 't', site: { center: chest }, chests: [chest], chestPos: chest, stock, work, isIndoors: false, freeFurnaces: [], missingPieces: [],
+    carried: matches => countWhere(bag, matches),
+  };
+};
+const build = (stage: typeof STAGES[number], ctx: GoalContext) => {
+  const task = taskForGoal(stage, ctx);
+  assert.ok(task === null || task.type === 'build');
+  return task?.params ?? null;
+};
+
+test('builders take what a stage needs, and make it from what there is', () => {
+  const ladders = build('ladders', context([{ name: 'spruce_log', count: 20 }], { ladders: { cells: 12, items: { ladder: 12 } } }));
+  assert.deepEqual(ladders?.makes, [{ itemName: 'ladder', count: 12 }]);
+  assert.equal(ladders?.supplies[0].count, 4);
+  const traps = build('traps', context([{ name: 'spruce_log', count: 20 }], { traps: { cells: 4, items: { oak_trapdoor: 4 } } }));
+  assert.deepEqual(traps?.makes, [{ itemName: 'spruce_trapdoor', count: 4 }]);
+  const roof = build('roof', context([{ name: 'cobblestone', count: 10 }], { roof: { cells: 150, items: { cobblestone_slab: 150 } } }));
+  assert.deepEqual(roof?.makes, [{ itemName: 'cobblestone_slab', count: 20 }]);
+  assert.equal(roof?.supplies[0].count, 10);
+});
+
+test('nobody is sent to build with empty hands', () => {
+  const work = { wall: { cells: 40, items: { cobblestone: 40 } } };
+  assert.equal(build('wall', context([], work)), null);
+  assert.ok(build('wall', context([], work, [{ name: 'cobblestone', count: 12 }])));
+  assert.ok(build('moat', context([], { moat: { cells: 90, items: { dirt: 10 } } }))); // there is still a lot to dig
+});
+
+test('from the gate to the wall everything counts as home', () => {
+  assert.ok(isInsideWall(O, { x: 5.5, y: 0, z: 0.5 }));
+  assert.ok(!isInsideWall(O, { x: 10.5, y: 0, z: 0.5 }));
+});

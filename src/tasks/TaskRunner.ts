@@ -9,7 +9,7 @@ export const DEFEND_RADIUS = 12;
 const SINGLE_PATH_RANGE = 48;
 /** The mine, the moat and the ways out of trouble. Nothing else is worth going into a cave for. */
 const UNDERGROUND_TASKS = new Set<TaskDescriptor['type']>([
-  'dig_mine', 'dig_moat', 'fit_moat', 'flood_moat', 'harvest_moat', 'keep_watch', 'shelter', 'break_free', 'chase',
+  'dig_mine', 'build', 'flood_moat', 'harvest_moat', 'keep_watch', 'shelter', 'break_free', 'chase',
 ]);
 
 /**
@@ -31,8 +31,6 @@ export class TaskRunner {
   constructor(
     private readonly adapter: MineflayerAdapter,
     private readonly bot: Bot,
-    /** Called when a task places a chest — main thread registers it. */
-    private readonly onChestsPlaced: (label: string, positions: SerializedVec3[]) => void,
     /** What the rest of the swarm knows about the player being hunted. */
     private readonly intel: SwarmIntel,
     private readonly mayStrike: () => boolean,
@@ -65,11 +63,6 @@ export class TaskRunner {
       this.adapter.startDefend(this.bot, DEFEND_RADIUS);
       this.adapter.stayOutdoors(this.bot, !UNDERGROUND_TASKS.has(descriptor.type));
       if (descriptor.type !== 'idle') await this.adapter.climbDownTree(this.bot);
-      // Whatever the task is, it goes through there or somebody else's does
-      await this.adapter.mendEntrance(this.bot).catch((err: Error) => {
-        if (err.message === 'cancelled') throw err;
-        console.warn(`[Tasks] ${this.bot.username}: entrance not mended: ${err.message}`);
-      });
       return this.execute(descriptor);
     });
   }
@@ -186,37 +179,32 @@ export class TaskRunner {
         await this.adapter.digStairs(this.bot, toSite(d.params.site), d.params.lane, d.params.count);
         break;
 
-      case 'raise_roof': {
-        const site = toSite(d.params.site);
-        await this.collectSupplies(d.params.supplies);
-        await this.adapter.make(this.bot, 'cobblestone_slab', Math.min(this.adapter.missingInRoof(this.bot, site), SLABS_AT_ONCE));
-        await this.adapter.raiseRoof(this.bot, site);
-        break;
-      }
-
-      case 'fit_moat': {
-        const { trapdoor, supplies } = d.params;
-        const site = toSite(d.params.site);
-        await this.collectSupplies(supplies);
-        // Only what is missing: most mornings that is nothing
-        const { ladders, traps } = this.adapter.missingInMoat(this.bot, site);
-        await this.adapter.make(this.bot, 'ladder', ladders);
-        await this.adapter.make(this.bot, trapdoor, traps);
-        await this.adapter.fitOutMoat(this.bot, site, trapdoor);
-        // The moat is finished either way, so what stays down there is no reason to do it again
-        await this.adapter.sweepMoat(this.bot, site).catch(err => console.warn(`[Tasks] ${this.bot.username}: moat not swept: ${err.message}`));
-        break;
-      }
-
       case 'flood_moat':
         await this.collectSupplies(d.params.supplies);
-        await this.adapter.make(this.bot, 'cobblestone_slab', 1);
         await this.adapter.floodMoat(this.bot, toSite(d.params.site));
         break;
 
-      case 'harvest_moat':
-        await this.adapter.harvestMoat(this.bot, toSite(d.params.site));
+      case 'harvest_moat': {
+        const site = toSite(d.params.site);
+        // The current brings them all to the window; without it they are wherever they fell
+        if (d.params.hasWater) await this.adapter.harvestMoat(this.bot, site);
+        else {
+          await this.adapter.clearMoat(this.bot, site);
+          await this.adapter.sweepMoat(this.bot, site);
+        }
         break;
+      }
+
+      case 'build': {
+        const { stages, supplies, makes, isIndoors } = d.params;
+        const site = toSite(d.params.site);
+        await this.collectSupplies(supplies);
+        for (const { itemName, count } of makes) await this.adapter.make(this.bot, itemName, count);
+        const changed = await this.adapter.build(this.bot, site, stages, isIndoors);
+        const seen = this.adapter.inspectBase(this.bot, site);
+        if (changed === 0 && stages.some(stage => seen?.work[stage])) throw new Error(`Nothing could be done about the ${stages.join(', ')}`);
+        break;
+      }
 
       case 'keep_watch':
         await this.adapter.keepWatch(this.bot, toSite(d.params.site));
@@ -233,19 +221,6 @@ export class TaskRunner {
 
       case 'scout':
         if (!await this.adapter.scoutWood(this.bot, d.params.heading)) throw new Error(NO_TREES);
-        break;
-
-      case 'level_yard':
-        await this.adapter.levelYard(this.bot, toSite(d.params.site), d.params.fromEnd);
-        break;
-
-      case 'dig_moat':
-        await this.adapter.digMoat(this.bot, toSite(d.params.site), d.params.start);
-        break;
-
-      case 'raise_wall':
-        await this.collectSupplies(d.params.supplies);
-        await this.adapter.raiseWall(this.bot, toSite(d.params.site), d.params.start);
         break;
 
       case 'outfit':
@@ -265,18 +240,6 @@ export class TaskRunner {
         await this.adapter.fetch(this.bot, supplies);
         await this.adapter.make(this.bot, itemName, count);
         if (chestPos) await this.adapter.depositAll(this.bot, toVec3(chestPos));
-        break;
-      }
-
-      case 'place': {
-        const { itemName, spots, supplies, storageLabel } = d.params;
-        await this.adapter.fetch(this.bot, supplies);
-        await this.adapter.make(this.bot, itemName, spots.length);
-        for (const spot of spots) {
-          await this.adapter.placeAt(this.bot, itemName, toVec3(spot), toVec3(d.params.center));
-          // Reported one by one, so a failure later on does not lose this chest
-          if (storageLabel) this.onChestsPlaced(storageLabel, [spot]);
-        }
         break;
       }
 
@@ -357,12 +320,6 @@ export function toSite({ center }: SerializedSite): BaseSite {
 
 /** Made from what `mineTask` in the orchestrator asks for. */
 const TORCHES_PER_TRIP = 12;
-/** From ROOF_LOAD: three blocks make six slabs. */
-const SLABS_AT_ONCE = 96;
-
-function total(supplies: Supply[]): number {
-  return supplies.reduce((sum, { count }) => sum + count, 0);
-}
 
 function sleep(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms));

@@ -36,6 +36,7 @@ const LASTING_MODES = new Set<MainToWorkerMsg['type']>([
  *   'player_spotted' (botId: string, target: string, position: SerializedVec3)
  *   'hit_by_player'  (botId: string, username: string)
  *   'terrain_seen'   (cells: TerrainCell[])
+ *   'base_seen'      (center: SerializedVec3, inspection: Inspection)
  *   'cmd_override'   (botId: string, untilStopped: boolean)
  *   'chat_msg'       (botId: string, username: string, message: string)
  *   'disconnected'   (botId: string, reason: string)
@@ -186,8 +187,8 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
         this.emit('chat_msg', domainBot.id, msg.username, msg.message);
         break;
 
-      case 'CHESTS_PLACED':
-        this.emit('chests_placed', domainBot.id, msg.label, msg.positions);
+      case 'BASE_SEEN':
+        this.emit('base_seen', msg.center, msg.inspection);
         break;
 
       case 'CHEST_SEEN':

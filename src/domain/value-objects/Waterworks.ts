@@ -37,25 +37,6 @@ export function ledge(center: Vec3): Vec3[] {
   ];
 }
 
-const clamp = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value));
-
-/** The column of the channel next to a place of the ledge: what to dig, and what has to be solid around it. */
-export function channelBy(center: Vec3, spot: Vec3): { dig: Vec3[]; shell: Vec3[] } {
-  const from = spot.minus(center);
-  const [x, z] = [clamp(from.x, CHANNEL_RADIUS), clamp(from.z, CHANNEL_RADIUS)];
-  const depth = moatDepthAt(new Vec3(x, 0, z));
-  const dig: Vec3[] = [];
-  const shell = [center.offset(x, -depth - 1, z), center.offset(from.x, -MOAT_DEPTH - 1, from.z)];
-  for (let y = -MOAT_DEPTH - 1; y >= -depth; y--) {
-    dig.push(center.offset(x, y, z));
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const isChannel = Math.max(Math.abs(x + dx), Math.abs(z + dz)) === CHANNEL_RADIUS;
-      if (!isChannel) shell.push(center.offset(x + dx, y, z + dz));
-    }
-  }
-  const [slot] = killWindow(center);
-  return { dig, shell: shell.filter(cell => !cell.equals(slot)) };
-}
 
 /** From the yard down to the window, in the order they are dug. */
 export function killRoom(center: Vec3): DugPlace[] {

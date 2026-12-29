@@ -17,7 +17,7 @@ import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapte
 import { StorageBehavior } from '../infrastructure/mineflayer/behaviors/StorageBehavior';
 import { wornBy } from '../infrastructure/mineflayer/behaviors/armor';
 import { TerrainScout } from '../infrastructure/mineflayer/TerrainScout';
-import { setSites } from '../infrastructure/mineflayer/sites';
+import { setSites, siteNear } from '../infrastructure/mineflayer/sites';
 import { DEFEND_RADIUS, TaskRunner, toSite, toVec3 } from '../tasks/TaskRunner';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
@@ -68,11 +68,13 @@ let strikeOrdered = false;
 const tasks = new TaskRunner(
   adapter,
   domainBot,
-  (label, positions) => send({ type: 'CHESTS_PLACED', label, positions }),
   intel,
   () => strikeOrdered,
   center => send({ type: 'SITE_FOUND', center: { x: center.x, y: center.y, z: center.z } }),
 );
+
+const INSPECTION_RANGE = 40;
+const INSPECTION_MS = 3_000;
 
 let readySent = false;
 let hasConnectedOnce = false;
@@ -223,6 +225,18 @@ function runCommand(fn: () => void): void {
     .catch((e: Error) => send({ type: 'LOG', level: 'warn', message: `command failed: ${e.message}` }));
 }
 
+/** Whoever is at home keeps the main thread up to date about what the base lacks. */
+function reportBase(): void {
+  const position = (domainBot.handle as MineflayerBot | null)?.entity?.position;
+  const site = position && siteNear(position, INSPECTION_RANGE);
+  const inspection = site && adapter.inspectBase(domainBot, site);
+  if (!site || !inspection) return;
+  const { x, y, z } = site.center;
+  send({ type: 'BASE_SEEN', center: { x, y, z }, inspection });
+}
+
+setInterval(reportBase, INSPECTION_MS);
+
 // Periodic state push even while offline so the main thread can react.
 setInterval(() => {
   send({ type: 'STATE_UPDATE', snapshot: snapshot() });
@@ -367,6 +381,7 @@ port.on('message', (msg: MainToWorkerMsg) => {
         .then(() => {
           // The next decision needs what the bot carries now, not a second ago
           send({ type: 'STATE_UPDATE', snapshot: snapshot() });
+          reportBase();
           send({ type: 'TASK_COMPLETE', taskId: msg.descriptor.id });
         })
         .catch(err => {
