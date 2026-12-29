@@ -203,6 +203,8 @@ export class TaskRunner {
         await this.adapter.make(this.bot, 'ladder', ladders);
         await this.adapter.make(this.bot, trapdoor, traps);
         await this.adapter.fitOutMoat(this.bot, site, trapdoor);
+        // The moat is finished either way, so what stays down there is no reason to do it again
+        await this.adapter.sweepMoat(this.bot, site).catch(err => console.warn(`[Tasks] ${this.bot.username}: moat not swept: ${err.message}`));
         break;
       }
 

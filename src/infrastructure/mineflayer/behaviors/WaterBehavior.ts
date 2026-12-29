@@ -47,6 +47,31 @@ export class WaterBehavior {
     console.log(`[Base] ${domainBot.username}: the water runs around the base`);
   }
 
+  /**
+   * Once around the bottom for the earth and stone left from digging, which the
+   * wall is made of. Only with the ladders up, and never next to a monster.
+   */
+  async sweep(domainBot: Bot, site: BaseSite): Promise<void> {
+    const mfBot = this.require(domainBot);
+    const isIn = (e: Entity) => e.isValid !== false && isInMoat(site, e.position.floored());
+    const isLeft = (e: Entity) => e.name === 'item' && isIn(e);
+    const isTaken = () => Object.values(mfBot.entities).some(e => HOSTILE_MOBS.has(e.name ?? '') && isIn(e));
+    const count = () => mfBot.inventory.items().reduce((sum, item) => sum + item.count, 0);
+    if (isTaken() || !Object.values(mfBot.entities).some(isLeft)) return;
+
+    const before = count();
+    await this.inMoat(mfBot, site, async () => {
+      const start = mfBot.entity.position;
+      const spots = ledge(site.center);
+      const nearest = spots.reduce((best, spot, i) => (spot.distanceTo(start) < spots[best].distanceTo(start) ? i : best), 0);
+      for (const spot of [...spots.slice(nearest), ...spots.slice(0, nearest)]) {
+        if (isTaken() || mfBot.inventory.emptySlotCount() === 0) return;
+        if (!await walkTo(mfBot, spot)) return; // both sides of the moat are within reach from there
+      }
+    });
+    console.log(`[Base] ${domainBot.username}: ${count() - before} blocks picked up in the moat`);
+  }
+
   /** Kills through the window what the water brought and, with nobody left, goes in for what they dropped. */
   async harvest(domainBot: Bot, site: BaseSite): Promise<void> {
     const mfBot = this.require(domainBot);

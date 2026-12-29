@@ -294,6 +294,10 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.fortBehavior.fitOutMoat(domainBot, site, trapdoor);
   }
 
+  sweepMoat(domainBot: Bot, site: BaseSite): Promise<void> {
+    return this.waterBehavior.sweep(domainBot, site);
+  }
+
   floodMoat(domainBot: Bot, site: BaseSite): Promise<void> {
     return this.waterBehavior.flood(domainBot, site);
   }
