@@ -1,0 +1,342 @@
+import { Vec3 } from 'vec3';
+import { Body, Keys, NO_RULES, Rules } from './Body';
+import type { Destination } from './destinations';
+import { cellsToClear, cellToFill, costNow, Move } from './moves';
+import { Path, Search } from './Search';
+import { Terrain } from './Terrain';
+
+export type Progress = 'thinking' | 'walking' | 'paused' | 'arrived' | 'noPath';
+
+const REST: Keys = { forward: false, jump: false, sprint: false, sneak: false };
+const THINK_MS = 15;
+/** Over what a move was expected to take. */
+const PATIENCE_TICKS = 100;
+const OFF_PATH_TICKS = 10;
+const LOOKAHEAD = 5;
+/** Plans the next stretch while there is still this much of the path left. */
+const PLAN_AHEAD_TICKS = 150;
+const STUCK_TICKS = 1_200;
+const STUCK_PENALTY = 40;
+const MAX_SETBACKS = 4;
+
+/**
+ * Takes a body to a destination. There is one path at a time, and it is only
+ * dropped when it stops being possible: never because something changed nearby,
+ * and never in the middle of a jump or over an edge.
+ */
+export class Walker {
+  private destination: Destination | null = null;
+  private path: Path | null = null;
+  private search: Search | null = null;
+  private index = 0;
+  private ticksOnMove = 0;
+  private ticksOffPath = 0;
+  private hasStarted = false;
+  private setbacks = 0;
+  private closest = Infinity;
+  private tickCount = 0;
+  private work: Promise<void> | null = null;
+  private isPaused = false;
+  private readonly stuckAt = new Map<string, number>();
+
+  constructor(
+    private readonly body: Body,
+    private readonly Block: ConstructorParameters<typeof Terrain>[1],
+    private readonly rules: Rules = NO_RULES,
+  ) {}
+
+  goTo(destination: Destination): void {
+    this.stop();
+    this.destination = destination;
+    this.setbacks = 0;
+    this.closest = Infinity;
+  }
+
+  stop(): void {
+    if (this.work) this.body.stopDigging();
+    this.destination = null;
+    this.drop();
+    this.body.press(REST);
+  }
+
+  /** Something more urgent needs the body. The path stays, to go on from the same place. */
+  pause(): void { this.isPaused = true; }
+  resume(): void { this.isPaused = false; }
+
+  /** Whether the body can be left alone right now. */
+  isSafeToStop(): boolean {
+    return !this.work && (this.body.onGround || this.terrain().isWater(...tuple(this.feet())));
+  }
+
+  /** The cells still ahead, for whoever wants to show or judge them. */
+  ahead(): readonly Move[] { return this.path?.moves.slice(this.index) ?? []; }
+
+  tick(): Progress {
+    this.tickCount++;
+    if (!this.destination) return 'arrived';
+    if (this.work) return 'walking';
+    if (this.isPaused && this.isSafeToStop()) {
+      this.body.press(REST);
+      return 'paused';
+    }
+    this.think();
+    if (!this.path) return this.search ? this.wait() : this.giveUp();
+    return this.follow();
+  }
+
+  // ─── Planning ──────────────────────────────────────────────────────────────
+
+  private think(): void {
+    if (!this.search) {
+      const from = this.placeToPlanFrom();
+      if (!from) return;
+      this.search = new Search(this.terrain(), from, this.destination!, 2 ** this.setbacks); // each time it thinks harder
+    }
+    this.search.work(THINK_MS);
+    const { result } = this.search;
+    if (result === undefined) return;
+    this.search = null;
+    if (!this.path) {
+      this.path = result;
+      this.index = 0;
+      this.begin();
+    } else if (result) {
+      this.path.moves.push(...result.moves);
+      this.path.reaches = result.reaches;
+    } else {
+      this.path.reaches = true; // as far as anybody can get: at the end of it, it looks again
+    }
+  }
+
+  private placeToPlanFrom(): Vec3 | null {
+    if (!this.path) return this.body.onGround || this.isWet() ? this.feet() : null;
+    if (this.path.reaches) return null;
+    const left = this.path.moves.slice(this.index).reduce((sum, { cost }) => sum + cost, 0);
+    return left < PLAN_AHEAD_TICKS ? this.path.moves[this.path.moves.length - 1].to : null;
+  }
+
+  private wait(): Progress {
+    this.body.press({ ...REST, jump: this.isWet() });
+    return 'thinking';
+  }
+
+  private giveUp(): Progress {
+    if (!this.body.onGround && !this.isWet()) return this.wait(); // still in the air
+    this.stop();
+    return 'noPath';
+  }
+
+  private drop(): void {
+    this.path = null;
+    this.search = null;
+    this.index = 0;
+    this.begin();
+  }
+
+  /** The path does not work any more. Going nowhere time after time means there is no way. */
+  private replan(blame?: Move): Progress {
+    if (blame) this.stuckAt.set(keyOf(blame.to), this.tickCount + STUCK_TICKS);
+    const { x, y, z } = this.feet();
+    const left = this.destination!.estimate(x, y, z);
+    if (left < this.closest - 5) { this.closest = left; this.setbacks = 0; }
+    this.drop();
+    if (++this.setbacks > MAX_SETBACKS) return this.giveUp();
+    return this.wait();
+  }
+
+  // ─── Following ─────────────────────────────────────────────────────────────
+
+  private begin(): void {
+    this.ticksOnMove = 0;
+    this.ticksOffPath = 0;
+    this.hasStarted = false;
+  }
+
+  private follow(): Progress {
+    const { moves } = this.path!;
+    const feet = this.feet();
+    this.settle(feet);
+    const move = moves[this.index];
+    if (!move) return this.finish(feet);
+
+    const terrain = this.terrain();
+    if (!this.hasStarted) {
+      if (!this.isStillPossible(terrain)) return this.replan();
+      this.hasStarted = true;
+    }
+    if (++this.ticksOnMove > move.cost + PATIENCE_TICKS) return this.replan(move);
+    if (belongsTo(move, feet)) this.ticksOffPath = 0;
+    else if ((this.body.onGround || this.isWet()) && ++this.ticksOffPath > OFF_PATH_TICKS) return this.replan();
+
+    this.take(move, terrain, feet);
+    return 'walking';
+  }
+
+  private finish(feet: Vec3): Progress {
+    const { x, y, z } = feet;
+    if (this.destination!.isThere(x, y, z)) {
+      this.stop();
+      return 'arrived';
+    }
+    if (this.search) return this.wait();
+    return this.replan();
+  }
+
+  /** Counts as done whatever move the body is already past, also when it was pushed along or back. */
+  private settle(feet: Vec3): void {
+    const { moves } = this.path!;
+    const isDone = (i: number) => moves[i].to.equals(feet) && (this.body.onGround || this.isWet());
+    let done = -1;
+    for (let i = this.index; i < Math.min(moves.length, this.index + LOOKAHEAD); i++) if (isDone(i)) done = i;
+    const current = moves[this.index];
+    if (done < 0 && current && !belongsTo(current, feet)) {
+      for (let i = this.index - 1; i >= 0 && done < 0; i--) if (isDone(i)) done = i;
+    }
+    if (done < 0 || done + 1 === this.index) return;
+    this.index = done + 1;
+    this.begin();
+  }
+
+  /** The next few moves, up to the first one that depends on digging or building that is yet to be done. */
+  private isStillPossible(terrain: Terrain): boolean {
+    for (const move of this.path!.moves.slice(this.index, this.index + LOOKAHEAD)) {
+      if (costNow(terrain, move) === Infinity) return false;
+      const fill = cellToFill(move);
+      if (fill && !terrain.holds(fill.x, fill.y, fill.z)) return true;
+      if (cellsToClear(move).some(({ x, y, z }) => !terrain.isOpen(x, y, z))) return true;
+    }
+    return true;
+  }
+
+  // ─── Moving ────────────────────────────────────────────────────────────────
+
+  private take(move: Move, terrain: Terrain, feet: Vec3): void {
+    const { kind, from, to } = move;
+    const isInPlace = this.body.onGround || this.isWet();
+    const obstacle = feet.equals(from) && cellsToClear(move).find(({ x, y, z }) => !terrain.isOpen(x, y, z));
+    if (obstacle) {
+      this.body.press({ ...REST, jump: this.isWet() });
+      if (isInPlace) this.start(this.body.dig(obstacle));
+      return;
+    }
+    const fill = cellToFill(move);
+    if (fill && !terrain.holds(fill.x, fill.y, fill.z)) return this.build(move, fill, terrain);
+
+    const offset = this.offsetTo(to);
+    const distance = Math.hypot(offset.x, offset.z);
+    if (distance > 0.05) this.body.look(Math.atan2(-offset.x, -offset.z), 0);
+    const jump = this.isWet() && this.body.position.y < to.y + 0.6;
+    switch (kind) {
+      case 'walk':
+      case 'diagonal':
+        return this.body.press({ ...REST, forward: true, sprint: !this.isWet() && this.mayRun(terrain, move), jump: jump || feet.y < to.y });
+      case 'climb': {
+        const alongX = from.x !== to.x;
+        const aside = Math.abs(alongX ? offset.z : offset.x);
+        const isLinedUp = distance < 1.2 && aside < 0.2;
+        return this.body.press({ ...REST, forward: true, jump: jump || (feet.y === from.y && isLinedUp) });
+      }
+      case 'drop': {
+        // Slowly over the edge, and then straight down
+        const { x, z } = this.body.velocity;
+        const isFast = Math.hypot(x, z) > (from.y - to.y > 1 ? 0.08 : 0.15);
+        return this.body.press({ ...REST, forward: distance > 0.1 && (!isFast || !feet.equals(from)) });
+      }
+      default:
+        return this.body.press({ ...REST, forward: distance > 0.15, jump: kind === 'rise' });
+    }
+  }
+
+  /** Running carries the body past the end of a move, so there has to be somewhere to end up. */
+  private mayRun(terrain: Terrain, { from, to }: Move): boolean {
+    const beyond = to.plus(to.minus(from));
+    return terrain.holds(beyond.x, beyond.y - 1, beyond.z) || !terrain.isOpen(beyond.x, beyond.y, beyond.z);
+  }
+
+  private build(move: Move, fill: Vec3, terrain: Terrain): void {
+    const { from, to } = move;
+    if (move.kind === 'tower') {
+      const { x, z } = this.offsetTo(from);
+      const isCentered = Math.hypot(x, z) < 0.2;
+      if (!isCentered) this.body.look(Math.atan2(-x, -z), 0);
+      this.body.press({ ...REST, forward: !isCentered, jump: isCentered });
+      if (this.body.position.y >= from.y + 1.02) this.start(this.body.place(fill, from.offset(0, -1, 0)));
+      return;
+    }
+    const { x, z } = this.offsetTo(to);
+    const distance = Math.max(Math.abs(x), Math.abs(z));
+    const own = from.offset(0, -1, 0);
+    const support = terrain.support(fill.x, fill.y, fill.z);
+    const isBackwards = !!support && move.kind === 'walk' && own.equals(new Vec3(...support));
+    // Leaning over the edge, to reach the side of the block it stands on
+    if (isBackwards && distance > 0.75) {
+      this.body.look(Math.atan2(-x, -z), 0);
+      return this.body.press({ ...REST, forward: true, sneak: true });
+    }
+    // The body does not fit where the block goes
+    if (move.kind === 'climb' && distance < 0.81) {
+      this.body.look(Math.atan2(x, z), 0);
+      return this.body.press({ ...REST, forward: true, sneak: true });
+    }
+    this.body.press({ ...REST, sneak: true });
+    if (support && this.body.onGround) this.start(this.body.place(fill, new Vec3(...support)));
+  }
+
+  private start(work: Promise<void>): void {
+    const own = work.catch(() => {}).then(() => { if (this.work === own) this.work = null; });
+    this.work = own;
+  }
+
+  // ─── Senses ────────────────────────────────────────────────────────────────
+
+  private terrain(): Terrain {
+    return new Terrain(this.body, this.Block, {
+      ...bound(this.rules),
+      penalty: (x, y, z) => this.rules.penalty(x, y, z)
+        + ((this.stuckAt.get(`${x},${y},${z}`) ?? 0) > this.tickCount ? STUCK_PENALTY : 0),
+    });
+  }
+
+  /** The cell the feet are in. On half a block it is the one above, as for the moves. */
+  feet(): Vec3 {
+    const { x, y, z } = this.body.position;
+    const cell = new Vec3(Math.floor(x), Math.floor(y + 0.1251), Math.floor(z));
+    const terrain = new Terrain(this.body, this.Block, this.rules);
+    return this.body.onGround && terrain.isSlab(cell.x, cell.y, cell.z) ? cell.offset(0, 1, 0) : cell;
+  }
+
+  private isWet(): boolean {
+    const { x, y, z } = this.body.position;
+    return new Terrain(this.body, this.Block, this.rules).isWater(Math.floor(x), Math.floor(y + 0.1251), Math.floor(z));
+  }
+
+  private offsetTo(cell: Vec3): { x: number; z: number } {
+    return { x: cell.x + 0.5 - this.body.position.x, z: cell.z + 0.5 - this.body.position.z };
+  }
+}
+
+/** Cells the body goes through while it makes a move. */
+function belongsTo({ kind, from, to }: Move, feet: Vec3): boolean {
+  if (feet.equals(from) || feet.equals(to)) return true;
+  const isOver = (cell: Vec3) => feet.x === cell.x && feet.z === cell.z;
+  switch (kind) {
+    case 'climb': case 'tower': case 'rise': case 'drop': case 'sink':
+      return (isOver(from) || isOver(to)) && feet.y >= Math.min(from.y, to.y) && feet.y <= Math.max(from.y, to.y) + 1;
+    case 'diagonal':
+      return feet.y === from.y && (feet.x === from.x || feet.x === to.x) && (feet.z === from.z || feet.z === to.z);
+    default:
+      return false;
+  }
+}
+
+function bound(rules: Rules): Rules {
+  return {
+    mayBreak: (x, y, z) => rules.mayBreak(x, y, z),
+    mayPlace: (x, y, z) => rules.mayPlace(x, y, z),
+    mayEnter: (x, y, z) => rules.mayEnter(x, y, z),
+    penalty: (x, y, z) => rules.penalty(x, y, z),
+  };
+}
+
+function tuple({ x, y, z }: Vec3): [number, number, number] { return [x, y, z]; }
+function keyOf({ x, y, z }: Vec3): string { return `${x},${y},${z}`; }
