@@ -12,6 +12,20 @@ export function isLiquid(mfBot: MineflayerBot, cell: Vec3): boolean {
 }
 
 /**
+ * A cell of the same work where the cave gets in: the next step, or the side
+ * of the staircase nobody has dug yet. It is closed too, and dug out again when
+ * its turn comes. Left open, monsters came up through it from the cave.
+ */
+export function isLeaking(mfBot: MineflayerBot, cell: Vec3, isOwn: (cell: Vec3) => boolean): boolean {
+  if (isSolid(mfBot.blockAt(cell))) return false;
+  return NEIGHBOURS.some(([x, y, z]) => {
+    const beyond = cell.offset(x, y, z);
+    const block = mfBot.blockAt(beyond);
+    return !!block && !isOwn(beyond) && !isSolid(block);
+  });
+}
+
+/**
  * Every hole around some cells, the floor first: water and lava, or a cave
  * monsters would come in from. `isOwn` tells what is part of the same work and
  * stays open, except to a liquid.

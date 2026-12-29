@@ -1,6 +1,6 @@
 import { Vec3 } from 'vec3';
 import {
-  BaseSite, gateSpots, isAtEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, mustNotBreak, mustNotPlace, safeFooting,
+  BaseSite, gateSpots, isAtEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isStairCell, mustNotBreak, mustNotPlace, safeFooting,
 } from '../../domain/value-objects/BasePlan';
 
 /** The bases of the colony, the same for every bot of this thread. */
@@ -37,6 +37,11 @@ export function moatAround(pos: Vec3): BaseSite | null {
 
 export function isMoat(pos: Vec3): boolean {
   return moatAround(pos) !== null;
+}
+
+/** The base whose mine this is part of, if any. */
+export function mineAround(pos: Vec3): BaseSite | null {
+  return sites.find(site => pos.y < site.center.y && isStairCell(site, pos)) ?? null;
 }
 
 /** With the wall of a base between the two. */

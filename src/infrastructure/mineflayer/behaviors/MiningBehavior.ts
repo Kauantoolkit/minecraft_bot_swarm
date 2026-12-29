@@ -9,7 +9,7 @@ import { collectDrops } from './drops';
 import { digInPeace, goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { lightUp, shouldLight } from './lighting';
 import { isSolid } from './placement';
-import { openingsAround, sealAround, shoreUp } from './sealing';
+import { isLeaking, openingsAround, sealAround, shoreUp } from './sealing';
 import { canCut, GoalWithinReach, isAcrossWater, isTaken, isTrunk } from './trees';
 import { isBuiltGround } from '../sites';
 import { isLog } from '../../../domain/value-objects/CarryPolicy';
@@ -406,7 +406,9 @@ export class MiningBehavior {
     let dug = 0;
     let sealed = 0;
     let last: Vec3 | null = null;
-    const isOwn = (cell: Vec3) => cell.y >= site.center.y || isStairCell(site, cell);
+    const isPlanned = (cell: Vec3) => cell.y >= site.center.y || isStairCell(site, cell);
+    // A step with the cave in it is a hole like any other until its turn comes
+    const isOwn = (cell: Vec3) => isPlanned(cell) && (cell.y >= site.center.y || !isLeaking(mfBot, cell, isPlanned));
     // The first blocks out are earth, and what the base is waiting for is the stone
     const stone = () => mfBot.inventory.items().reduce((sum, i) => (i.name === 'cobblestone' ? sum + i.count : sum), 0);
     const carried = stone();

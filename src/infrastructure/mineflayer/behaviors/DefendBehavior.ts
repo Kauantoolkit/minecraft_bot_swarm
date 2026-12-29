@@ -5,7 +5,7 @@ import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { MetaStore } from '../BotMeta';
 import { createMovements } from '../physics/PhysicsPatch';
-import { footingFor, isBehindWallFrom, isMoat } from '../sites';
+import { footingFor, isBehindWallFrom, isMoat, mineAround } from '../sites';
 import { ts } from '../utils';
 import { HOSTILE_MOBS, AERIAL_MOBS, CREEPER_FLEE_RADIUS, SHOOTERS, SHOT_RANGE } from './constants';
 import { keepDistance, standStill, wayOut } from './footwork';
@@ -141,6 +141,13 @@ export class DefendBehavior {
       movements.allowSprinting = true;
       mfBot.pathfinder.setMovements(movements);
 
+      // Out of the mine by the stairs: any other way out of there is into the caves
+      const mine = mineAround(own.floored());
+      if (mine && mob.position.y <= own.y + SAME_LEVEL) {
+        const { x, y, z } = mine.center;
+        return mfBot.pathfinder.setGoal(new goals.GoalNear(x, y, z, 3));
+      }
+
       const refuge = runtime.refuge?.pick() ?? null;
       refugeTriedFrom = refuge && own.clone();
       if (refuge) return mfBot.pathfinder.setGoal(new goals.GoalBlock(refuge.x, refuge.y, refuge.z));
@@ -205,7 +212,9 @@ export class DefendBehavior {
       // The ones behind a dune are coming too
       const crowd = Math.max(threats.filter(near).length, huntersAround(mfBot, CROWD_RANGE + crowdMargin).length);
       const isOutnumbered = !hasWeapon(mfBot) && crowd > FISTS_AGAINST * (friends + 1);
-      if (creeper || isOutgunned || isOutnumbered || mfBot.health <= FLEE_HEALTH) {
+      // An archer in a cave is not worth leaving the stairs for, and on them there is no cover
+      const isShotInMine = !!shooter && distanceTo(shooter) > FOOTWORK_RANGE && mineAround(mfBot.entity.position.floored()) !== null;
+      if (creeper || isOutgunned || isOutnumbered || isShotInMine || mfBot.health <= FLEE_HEALTH) {
         const mob = creeper ?? shooter ?? threats[0];
         // There, and with time to dig in: running on would only bring them along
         if (runtime.refuge?.isReached()) return backToIdle();
@@ -236,6 +245,8 @@ export class DefendBehavior {
       // One blow next to the moat and the bot is down there: it lets the mob come instead
       const footing = footingFor(mfBot.entity.position.floored());
       const isWaiting = !footing && (footingFor(target.position.floored()) !== null
+        // Nor off the stairs of the mine and into a cave
+        || (mineAround(mfBot.entity.position.floored()) !== null && mineAround(target.position.floored()) === null)
         // Nobody goes out through the gate after a monster: it is the one that has the moat to cross
         || (target.type !== 'player' && isBehindWallFrom(mfBot.entity.position, target.position)));
       const isOnFoot = distanceTo(target) < FOOTWORK_RANGE && !shooter
