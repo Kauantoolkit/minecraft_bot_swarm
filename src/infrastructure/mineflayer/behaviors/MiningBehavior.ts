@@ -9,7 +9,7 @@ import { collectDrops } from './drops';
 import { digInPeace, goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { lightUp, shouldLight } from './lighting';
 import { isSolid } from './placement';
-import { isLeaking, openingsAround, sealAround, shoreUp } from './sealing';
+import { cutOff, isLeaking, openingsAround, sealAround, shoreUp } from './sealing';
 import { canCut, GoalWithinReach, isAcrossWater, isTaken, isTrunk } from './trees';
 import { isBuiltGround } from '../sites';
 import { isLog } from '../../../domain/value-objects/CarryPolicy';
@@ -123,13 +123,18 @@ export function isDangerousToOpen(mfBot: MineflayerBot, cell: Vec3, isWaterFine 
     || /chest|crafting_table|furnace/.test(mfBot.blockAt(cell)?.name ?? '');
 }
 
+function hasToolFor(mfBot: MineflayerBot, { harvestTools }: { harvestTools?: Record<string, boolean> }): boolean {
+  return !harvestTools || mfBot.inventory.items().some(item => harvestTools[item.type]);
+}
+
 /** Tools break halfway through a task. Stone dug without a pickaxe drops nothing and wears out the sword. */
 function requireToolFor(mfBot: MineflayerBot, blockType: { name: string; harvestTools?: Record<string, boolean> }): void {
-  const { harvestTools } = blockType;
-  if (!harvestTools || mfBot.inventory.items().some(item => harvestTools[item.type])) return;
+  if (hasToolFor(mfBot, blockType)) return;
   throw new Error(`No tool to mine ${blockType.name}`);
 }
 
+/** Blocks spent on holes in one trip down. */
+const CAVERN = 24;
 const MISSING_BLOCK_LOG_COOLDOWN_MS = 15_000;
 /** After this many unreachable targets it is better to try somewhere else. */
 const MAX_FAILED_TARGETS = 6;
@@ -430,15 +435,19 @@ export class MiningBehavior {
         throw new Error('Could not get to the mine');
       }
       // Before opening it, or the water would already be in; and after, for what gravel left when it fell
+      sealed += await cutOff(mfBot, cells, cell => isStairCell(site, cell));
       if (openingsAround(mfBot, cells, isOwn).length > 0) await shoreUp(mfBot, feet);
       sealed += await sealAround(mfBot, cells, isOwn);
       dug += await this.clearStep(mfBot, cells);
       sealed += await sealAround(mfBot, cells, isOwn);
-      if (!isSolid(mfBot.blockAt(feet.offset(0, -1, 0)))) throw new Error('No blocks left to go on through the cave');
+      if (!isSolid(mfBot.blockAt(feet.offset(0, -1, 0)))) {
+        // With a few blocks one goes back for more. When a whole load was not enough it is no hole, it is a cavern
+        throw new Error(sealed >= CAVERN ? `Could not close cave off at (${feet.x}, ${feet.y}, ${feet.z})` : 'No blocks left to go on through the cave');
+      }
       await collectDrops(mfBot, feet, 3);
       await lightUp(mfBot);
       // On the way down the walls of the staircase stay whole: ore is for the tunnel, where the iron is
-      if (isAtBottom(site.center, feet)) dug += await this.digOresAround(mfBot, domainBot.username, feet);
+      if (isAtBottom(site, feet)) dug += await this.digOresAround(mfBot, domainBot.username, feet);
       last = feet;
     }
     // Back from the hole of the last ore: from here the way home is the staircase
@@ -456,8 +465,8 @@ export class MiningBehavior {
     let dug = 0;
     for (const pos of positions) {
       const ore = mfBot.blockAt(pos);
-      if (!ore || !ORES.has(ore.name)) continue;
-      requireToolFor(mfBot, ore);
+      // Iron takes a stone pickaxe. It stays there for whoever comes with one
+      if (!ore || !ORES.has(ore.name) || !hasToolFor(mfBot, ore)) continue;
       if (await this.safeDig(mfBot, username, pos, ore.name)) dug++;
       await lightUp(mfBot); // the ore can be on the wall of a cave
     }

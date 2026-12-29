@@ -4,7 +4,7 @@ import type { Block } from 'prismarine-block';
 import type { Item } from 'prismarine-item';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
-import type { BaseSite } from '../../../domain/value-objects/BasePlan';
+import { BaseSite, isInMoat } from '../../../domain/value-objects/BasePlan';
 import { basePlan, isReady, judge, materialFor, Part, Stage, STAGES } from '../../../domain/value-objects/Blueprint';
 import type { Inspection } from '../../../ipc/messages';
 import { MetaStore } from '../BotMeta';
@@ -56,7 +56,8 @@ export class BuildBehavior {
     }
     const standing = (name: string) => basePlan().parts.filter(part => part.name === name).map(part => site.center.plus(part.at))
       .filter(cell => mfBot.blockAt(cell)?.name === name).map(({ x, y, z }) => ({ x, y, z }));
-    return { work, chests: standing('chest'), furnaces: standing('furnace') };
+    const litter = Object.values(mfBot.entities).filter(({ name, position }) => name === 'item' && isInMoat(site, position.floored())).length;
+    return { work, chests: standing('chest'), furnaces: standing('furnace'), litter };
   }
 
   /**

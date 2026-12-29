@@ -1,6 +1,7 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import type { Block } from 'prismarine-block';
 import { Vec3 } from 'vec3';
+import { FILLERS } from '../../../domain/value-objects/CarryPolicy';
 import { isBuiltGround, isKeptFree, isWayIn } from '../sites';
 
 const REPLACEABLE = new Set(['air', 'cave_air', 'short_grass', 'grass', 'fern', 'dead_bush', 'snow']);
@@ -24,7 +25,6 @@ export function isSolid(block: Block | null): boolean {
   return block !== null && block.boundingBox === 'block';
 }
 
-const FILLERS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite'];
 
 /** To stand on, because these fall when there is nothing under them. */
 export const STEPS = [...FILLERS, 'sand', 'red_sand', 'gravel'];

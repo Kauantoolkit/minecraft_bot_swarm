@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vec3 } from 'vec3';
 import {
-  chestSpots, furnaceSpots, gateSpots, isInMoat, isInsideWall, mineLength, mineStep, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+  chestSpots, furnaceSpots, gateSpots, isInMoat, isInsideWall, isStairCell, mineLength, mineLevels, mineStep, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
 import { basePlan, judge, materialFor, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
 import { springSpot } from '../src/domain/value-objects/Waterworks';
@@ -10,6 +10,8 @@ import { countWhere } from '../src/domain/value-objects/CarryPolicy';
 import type { ItemSummary, StageWork } from '../src/ipc/messages';
 import { taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
 import { BaseStatus, DEFENSES, goalsOf } from '../src/orchestrator/goals';
+import { inletsOf } from '../src/infrastructure/mineflayer/behaviors/sealing';
+import { Mine, MineOwner } from '../src/orchestrator/Mine';
 import { Stock } from '../src/orchestrator/Stock';
 
 const O = new Vec3(0, 0, 0);
@@ -41,12 +43,55 @@ test('the moat of the schematic is the one bots stay out of', () => {
 test('the builder never closes what the miner opens', () => {
   for (const height of [50, 63, 64, 71, 90]) {
     const center = new Vec3(10, height, -10);
-    for (const lane of [0, 1, 2, 3]) {
-      for (let index = 0; index < mineLength({ center }, lane); index++) {
-        for (const cell of mineStep({ center }, lane, index).cells) {
+    for (const mineDepth of mineLevels(center)) for (const lane of [0, 1, 2, 3]) {
+      for (let index = 0; index < mineLength({ center, mineDepth }, lane); index++) {
+        for (const cell of mineStep({ center, mineDepth }, lane, index).cells) {
           const wanted = plan.wantedAt(cell.minus(center))?.name ?? 'air';
           assert.equal(wanted, 'air', `${cell.minus(center)} at height ${height}, lane ${lane}`);
         }
+      }
+    }
+  }
+});
+
+test('stone comes from under the yard, iron from the bottom, and a lake ends what is below it', () => {
+  const colony: MineOwner = { center: { x: 0, y: 64, z: 0 } };
+  const mine = new Mine();
+  assert.deepEqual(mineLevels(colony.center), [24, 32, 40, 48]);
+  assert.deepEqual(mine.next(colony, [], false), { depth: 24, lane: 0 });
+  // Both sides of the staircase are taken, whatever the level they lead to
+  const onStairs = [{ depth: 24, lane: 0 }, { depth: 48, lane: 1 }];
+  assert.equal(mine.next(colony, onStairs, false), null);
+  mine.reach(colony, 24);
+  assert.deepEqual(mine.next(colony, onStairs, false), { depth: 24, lane: 2 });
+  assert.deepEqual(mine.next(colony, [], true), { depth: 48, lane: 0 });
+  assert.ok(mine.stopAbove(colony, 21));
+  assert.deepEqual(mine.next(colony, [], true), { depth: 32, lane: 0 });
+  mine.end({ depth: 24, lane: 2 });
+  assert.deepEqual(mine.next(colony, onStairs, false), { depth: 24, lane: 3 });
+  // Water over the first level is something to close, not the end of the only stone there is
+  assert.ok(mine.stopAbove(colony, 46));
+  assert.ok(!mine.stopAbove(colony, 46));
+  assert.deepEqual(mine.next(colony, [], true), { depth: 24, lane: 3 });
+});
+
+test('the water in the staircase is followed up to where it gets in', () => {
+  // A stream down three steps, with a lake behind the wall of the first
+  const water = new Map([['0,3,0', 8], ['0,2,0', 8], ['1,2,0', 1], ['1,1,0', 8], ['-1,3,0', 0]]);
+  const world = { blockAt: (at: Vec3) => {
+    const level = water.get(`${at.x},${at.y},${at.z}`);
+    return { name: level === undefined ? 'stone' : 'water', getProperties: () => ({ level }) };
+  } } as unknown as Parameters<typeof inletsOf>[0];
+  assert.deepEqual(inletsOf(world, [new Vec3(1, 1, 0)], cell => cell.x >= 0).map(String), ['(-1, 3, 0)']);
+});
+
+test('no level of the mine is closed by whoever digs another one', () => {
+  const center = new Vec3(0, 64, 0);
+  for (const own of [24, 48]) {
+    const site = { center, mineDepth: own, mineLevels: [24, 48] };
+    for (const mineDepth of [24, 48]) for (const lane of [0, 1, 2, 3]) {
+      for (let index = 0; index < mineLength({ center, mineDepth }, lane); index++) {
+        for (const cell of mineStep({ center, mineDepth }, lane, index).cells) if (cell.y < 64) assert.ok(isStairCell(site, cell), String(cell));
       }
     }
   }
@@ -76,7 +121,7 @@ const everything = (): Partial<Record<typeof STAGES[number], StageWork>> => {
   return work;
 };
 const base = (stored: ItemSummary[], over: Partial<BaseStatus> = {}): BaseStatus => ({
-  members: 6, ironPickaxes: 0, ingotsToOutfit: 100, chests: 1, freeSlots: 20, work: everything(), isClosed: false, isHarvested: true,
+  members: 6, ironPickaxes: 0, ingotsToOutfit: 100, chests: 1, freeSlots: 20, work: everything(), isClosed: false, isHarvested: true, litter: 0,
   stored: matches => countWhere(stored, matches), ...over,
 });
 const keys = (status: BaseStatus) => goalsOf(status).map(goal => goal.key);
@@ -100,6 +145,24 @@ test('nothing is asked for before what it stands on', () => {
   const work = { moat: { cells: 3, items: {} }, ladders: { cells: 3, items: { ladder: 3 } }, traps: { cells: 4, items: { oak_trapdoor: 4 } } };
   const asked = keys(base([{ name: 'oak_log', count: 64 }], { isClosed: true, work }));
   assert.ok(asked.includes('moat') && !asked.includes('ladders') && !asked.includes('traps'));
+});
+
+test('whoever does not fit in the mine digs the channel while the wall waits for stone', () => {
+  const { wall, gate, roof, waterworks, lining, water } = everything();
+  const status = base([{ name: 'oak_log', count: 64 }], { work: { wall, gate, roof, waterworks, lining, water } });
+  assert.ok(!keys(status).includes('wall'));
+  assert.ok(keys(status).includes('waterworks'));
+  assert.ok(build('waterworks', context([], { waterworks: waterworks! })));
+});
+
+test('what was dug out of the moat is picked up as soon as there is a way out of it', () => {
+  const { moat, ladders, ...rest } = everything();
+  assert.ok(!keys(base([], { work: { ladders, ...rest }, litter: 40 })).includes('harvest'));
+  delete rest.yard;
+  delete rest.light;
+  assert.ok(keys(base([], { work: rest, litter: 40 })).includes('harvest'));
+  assert.ok(!keys(base([], { work: rest })).includes('harvest'));
+  assert.ok(moat);
 });
 
 test('the same stone is not promised to two bots', () => {

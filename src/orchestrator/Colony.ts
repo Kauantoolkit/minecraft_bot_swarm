@@ -1,5 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { mineLevels } from '../domain/value-objects/BasePlan';
+import type { MineRecord } from './Mine';
 import type { SerializedSite, SerializedVec3 } from '../ipc/messages';
 
 export interface Base {
@@ -13,8 +15,9 @@ export interface Base {
   isPlanned?: boolean;
   /** The operator picked the place, so it is not traded for a better one. */
   isChosen?: boolean;
-  /** What cannot be seen by looking at it: that it was once closed, the mine reached the bottom, the moat was emptied today. */
+  /** What cannot be seen by looking at it: that it was once closed, the moat was emptied today. */
   built?: string[];
+  mine?: MineRecord;
 }
 
 interface SavedColony {
@@ -117,7 +120,7 @@ export class Colony {
 
   /** The planned base, for the bots to know what not to touch. */
   sites(): SerializedSite[] {
-    return this.current?.isPlanned ? [{ center: this.current.center }] : [];
+    return this.current?.isPlanned ? [{ center: this.current.center, mineLevels: this.current.mine?.started ?? [] }] : [];
   }
 
   finish(base: Base, part: string): void {
@@ -151,7 +154,11 @@ export class Colony {
       this.current = saved.base ?? saved.bases?.[0];
       this.nextSpot = saved.nextSpot;
       // From when each part was marked by whoever built it
-      if (this.current?.built?.includes('gate')) this.current.built = ['closed', ...this.current.built.filter(part => part === 'mine')];
+      if (this.current?.built?.includes('gate')) {
+        const depths = this.current.built.includes('mine') ? mineLevels(this.current.center).slice(-1) : [];
+        this.current.mine = { started: depths, reached: [...depths] };
+        this.current.built = ['closed'];
+      }
       for (const botId of saved.residents ?? Object.keys(saved.homes ?? {})) this.residents.add(botId);
       console.log(`[Colony] Loaded ${this.current ? 'the base' : 'no base'} from colony.json`);
     } catch {
@@ -159,6 +166,8 @@ export class Colony {
       console.warn('[Colony] Could not load colony.json — starting empty');
     }
   }
+
+  keep(): void { this.save(); }
 
   private save(): void {
     try {

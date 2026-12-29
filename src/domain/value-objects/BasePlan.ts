@@ -7,9 +7,14 @@ import { Vec3 } from 'vec3';
  */
 export interface BaseSite {
   center: Vec3;
+  /** The level of the mine to work at, when it is not the deepest. */
+  mineDepth?: number;
+  /** Every level that has been dug at. */
+  mineLevels?: number[];
 }
 
 interface Position { x: number; y: number; z: number }
+type MineSite = { center: Position; mineDepth?: number; mineLevels?: number[] };
 
 export const YARD_RADIUS = 5;
 export const YARD_HEIGHT = 6;
@@ -45,6 +50,8 @@ const PROTECTED_DEPTH = MOAT_DEPTH + MAX_FALLS + 1;
 /** Where iron is most common. From here on the mine goes straight ahead. */
 const DEEPEST = 16;
 const HEADROOM = 3;
+/** Its tunnels go out under the moat and the channel of its water. */
+const SHALLOWEST = 24;
 
 const SIDES = [new Vec3(1, 0, 0), new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(0, 0, -1)];
 
@@ -244,12 +251,25 @@ export interface MineStep {
 }
 
 /** Always at the end of an arm, for the tunnel to go on straight from there. */
-function bottomOf(center: Position): number {
-  return Math.max(1, Math.floor((center.y - DEEPEST) / ARM_FALL)) * ARM_FALL;
+function bottomOf({ center, mineDepth }: MineSite): number {
+  return mineDepth ?? Math.max(1, Math.floor((center.y - DEEPEST) / ARM_FALL)) * ARM_FALL;
 }
 
-export function isAtBottom(center: Position, pos: Position): boolean {
-  return center.y - pos.y >= bottomOf(center) - 1;
+/** Those there are, and the one being worked at. */
+function levelsOf(site: MineSite): number[] {
+  return [...(site.mineLevels ?? []), ...(site.mineLevels && !site.mineDepth ? [] : [bottomOf(site)])];
+}
+
+/** The depths the mine has tunnels at, from the closest to the yard to the one where most of the iron is. */
+export function mineLevels(center: Position): number[] {
+  const bottom = bottomOf({ center });
+  const levels: number[] = [];
+  for (let depth = SHALLOWEST; depth <= bottom - TURN_FALL; depth += TURN_FALL) levels.push(depth);
+  return [...levels, bottom];
+}
+
+export function isAtBottom(site: MineSite, pos: Position): boolean {
+  return site.center.y - pos.y >= bottomOf(site) - 1;
 }
 
 /** A place in the frame of one arm: how far along it from the middle, and how far out from the pillar. */
@@ -295,12 +315,12 @@ function pathOf(bottom: number, lane: number): Vec3[] {
 }
 
 /** Steps of a lane, from the yard to where it ends. */
-export function mineLength({ center }: BaseSite, lane: number): number {
-  return pathOf(bottomOf(center), lane).length;
+export function mineLength(site: BaseSite, lane: number): number {
+  return pathOf(bottomOf(site), lane).length;
 }
 
-export function mineStep({ center }: BaseSite, lane: number, index: number): MineStep {
-  const feet = center.plus(pathOf(bottomOf(center), lane)[index]);
+export function mineStep(site: BaseSite, lane: number, index: number): MineStep {
+  const feet = site.center.plus(pathOf(bottomOf(site), lane)[index]);
   const cells: Vec3[] = [];
   for (let height = HEADROOM - 1; height >= 0; height--) cells.push(feet.offset(0, height, 0));
   return { feet, cells };
@@ -313,17 +333,19 @@ const FIRST_TURN = new Map<string, number>(SIDES.flatMap((_, arm) => [0, 1, 2].f
 }))));
 
 /** How high above the floor of the mine a position is, for each part of it that is over or under. */
-function heightsOverStairs({ center }: BaseSite, pos: Vec3): number[] {
-  const from = pos.minus(center);
-  const bottom = bottomOf(center);
+function heightsOverStairs(site: BaseSite, pos: Vec3): number[] {
+  const from = pos.minus(site.center);
   const heights: number[] = [];
+  const levels = levelsOf(site);
   const first = FIRST_TURN.get(`${from.x},${from.z}`);
-  if (first !== undefined) for (let depth = first; depth <= bottom; depth += TURN_FALL) heights.push(from.y + depth);
+  if (first !== undefined) for (let depth = first; depth <= Math.max(...levels); depth += TURN_FALL) heights.push(from.y + depth);
 
-  const forward = SIDES[lastArmOf(bottom) % SIDES.length];
-  const along = from.x * forward.x + from.z * forward.z;
-  const out = from.x * forward.z - from.z * forward.x;
-  if (along > SHAFT_RADIUS && along <= TUNNEL_LENGTH && isTunnel(along, out)) heights.push(from.y + bottom);
+  for (const level of levels) {
+    const forward = SIDES[lastArmOf(level) % SIDES.length];
+    const along = from.x * forward.x + from.z * forward.z;
+    const out = from.x * forward.z - from.z * forward.x;
+    if (along > SHAFT_RADIUS && along <= TUNNEL_LENGTH && isTunnel(along, out)) heights.push(from.y + level);
+  }
   return heights;
 }
 
@@ -339,9 +361,9 @@ export function isStairCell(site: BaseSite, pos: Vec3): boolean {
 }
 
 /** The pillar and the walls that keep the turns of the staircase apart. */
-function isInShaft({ center }: BaseSite, pos: Vec3): boolean {
-  const from = pos.minus(center);
-  return Math.max(Math.abs(from.x), Math.abs(from.z)) <= SHAFT_RADIUS + 1 && from.y < 0 && from.y >= -bottomOf(center) - 1;
+function isInShaft(site: BaseSite, pos: Vec3): boolean {
+  const from = pos.minus(site.center);
+  return Math.max(Math.abs(from.x), Math.abs(from.z)) <= SHAFT_RADIUS + 1 && from.y < 0 && from.y >= -Math.max(...levelsOf(site)) - 1;
 }
 
 function isInYard({ center }: BaseSite, pos: Vec3): boolean {

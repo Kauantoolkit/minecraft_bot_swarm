@@ -29,6 +29,9 @@ export function isLog(name: string): boolean {
   return /_log$|^(crimson|warped)_stem$/.test(name); // other stems are plants
 }
 
+/** Earth and plain stone: what closes a hole and is worth nothing else. */
+export const FILLERS: readonly string[] = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite'];
+
 export function isFuel(name: string): boolean {
   return name === 'coal' || name === 'charcoal' || isLog(name);
 }

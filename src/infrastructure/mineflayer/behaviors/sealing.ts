@@ -1,9 +1,16 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import { Vec3 } from 'vec3';
+import { goals } from 'mineflayer-pathfinder';
+import { goTo, sleep } from './navigation';
 import { fillCell, isSolid } from './placement';
 
 const NEIGHBOURS = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]];
 const LIQUIDS = new Set(['water', 'lava']);
+/** Water only runs down and to the sides, so that is where it comes from. */
+const UPSTREAM = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
+const REACH = 3;
+/** What is left of a stream after it is cut takes a while to run off. */
+const DRAINING_MS = 8_000;
 /** One plug can be what the next one goes against. */
 const MAX_PASSES = 3;
 
@@ -54,6 +61,50 @@ export async function shoreUp(mfBot: MineflayerBot, feet: Vec3): Promise<void> {
     const cell = feet.offset(0, height, 0);
     if (!isSolid(mfBot.blockAt(cell))) await fillCell(mfBot, cell);
   }
+}
+
+/**
+ * Where the water in these cells gets into the staircase, which can be many
+ * steps up: what is running is only the end of it. Closing it down there means
+ * closing the staircase, and as soon as the step is dug again it is back.
+ */
+export function inletsOf(mfBot: MineflayerBot, cells: Vec3[], isStairs: (cell: Vec3) => boolean): Vec3[] {
+  const inlets = new Map<string, Vec3>();
+  const seen = new Set(cells.map(String));
+  const queue = cells.filter(cell => isLiquid(mfBot, cell));
+  for (const cell of queue) {
+    if (isStill(mfBot, cell)) inlets.set(cell.toString(), cell);
+    for (const [x, y, z] of UPSTREAM) {
+      const next = cell.offset(x, y, z);
+      if (seen.has(next.toString()) || !isLiquid(mfBot, next)) continue;
+      seen.add(next.toString());
+      if (isStairs(next)) queue.push(next);
+      else inlets.set(next.toString(), next);
+    }
+  }
+  return [...inlets.values()].sort((a, b) => b.y - a.y);
+}
+
+/** Cuts the water off where it gets in and lets the rest run off. Returns how many blocks it took. */
+export async function cutOff(mfBot: MineflayerBot, cells: Vec3[], isStairs: (cell: Vec3) => boolean): Promise<number> {
+  let placed = 0;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const inlets = inletsOf(mfBot, cells, isStairs);
+    if (inlets.length === 0) break;
+    const before = placed;
+    for (const inlet of inlets) {
+      if (mfBot.entity.position.distanceTo(inlet) > REACH) await goTo(mfBot, new goals.GoalNear(inlet.x, inlet.y, inlet.z, REACH), 15_000);
+      if (await fillCell(mfBot, inlet)) placed++;
+    }
+    if (placed === before) break;
+    const deadline = Date.now() + DRAINING_MS;
+    while (cells.some(cell => isLiquid(mfBot, cell)) && inletsOf(mfBot, cells, isStairs).length === 0 && Date.now() < deadline) await sleep(250);
+  }
+  return placed;
+}
+
+function isStill(mfBot: MineflayerBot, cell: Vec3): boolean {
+  return Number(mfBot.blockAt(cell)?.getProperties().level) === 0;
 }
 
 /** Closes the holes around some cells. Returns how many blocks it took, or fails with a liquid still about to come in. */

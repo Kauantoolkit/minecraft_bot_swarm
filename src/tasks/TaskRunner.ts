@@ -314,8 +314,8 @@ export function toVec3(v: SerializedVec3): Vec3 {
   return new Vec3(v.x, v.y, v.z);
 }
 
-export function toSite({ center }: SerializedSite): BaseSite {
-  return { center: toVec3(center) };
+export function toSite({ center, ...mine }: SerializedSite): BaseSite {
+  return { center: toVec3(center), ...mine };
 }
 
 /** Made from what `mineTask` in the orchestrator asks for. */

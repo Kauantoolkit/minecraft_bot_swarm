@@ -27,6 +27,8 @@ export interface BaseStatus {
   isClosed: boolean;
   /** Somebody already emptied the moat today. */
   isHarvested: boolean;
+  /** Stacks lying in the moat. */
+  litter: number;
   stored(matches: (name: string) => boolean): number;
 }
 
@@ -50,6 +52,8 @@ const ROOF_LOAD = 48;
 /** Tools and furnaces come first, and there is a lot of ground to change for stone. */
 const LINING_LOAD = 96;
 const TORCHES = 4;
+/** Stacks worth going down for. */
+const LITTER = 6;
 /** Armor and tools for a few more bots; whoever has nothing else to do digs for it. */
 const IRON_RESERVE = 128;
 const FURNACES = basePlan().parts.filter(({ name }) => name === 'furnace').length;
@@ -113,6 +117,7 @@ export function goalsOf(base: BaseStatus): Goal[] {
     // With everybody at work and still a pair of hands left
     want('wood', 2, logs < 32);
     want('stone', 2, stone < 48);
+    want('moat', MAX_BUILDERS, true);
     return goals;
   }
 
@@ -121,13 +126,14 @@ export function goalsOf(base: BaseStatus): Goal[] {
   want('moat', MAX_BUILDERS, true);
   // Before the wall: until the ladders are there, nobody who falls in gets out
   want('ladders', 1, logs >= 2);
+  // What was dug is what the wall is made of, and it is gone in five minutes
+  want('harvest', 1, !lacks('moat') && !lacks('ladders') && (base.litter >= LITTER || (base.isClosed && !base.isHarvested)));
   want('wall', 2, stone >= WALL_LOAD);
   want('gate', 1, logs >= 2);
   want('roof', 1, stone >= ROOF_LOAD);
   want('traps', 1, logs >= 3);
 
   const isFort = DEFENSES.every(stage => !lacks(stage));
-  want('harvest', 1, base.isClosed && !lacks('moat') && !base.isHarvested);
   want('waterworks', 2, isFort && stone >= WALL_LOAD);
   want('water', 1, isFort && buckets > 0);
 
@@ -142,9 +148,12 @@ export function goalsOf(base: BaseStatus): Goal[] {
 
   want('lining', 2, isFort && !lacks('waterworks') && stone >= LINING_LOAD);
 
+  // The channel under the moat is stone too, and has to be dug anyway
+  want('waterworks', 2, !isFort);
+
   // Reserves for whoever arrives and for the next constructions
   want('wood', 2, logs < 64);
-  want('stone', 2, stone < 160);
+  want('stone', members, stone < 160);
   want('food', 2, food < members * 6);
   want('ore', members, rawIron + ingots < IRON_RESERVE);
   return goals;

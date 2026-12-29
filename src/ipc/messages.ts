@@ -75,6 +75,8 @@ export interface Inspection {
   /** Those of the plan that are standing. */
   chests: SerializedVec3[];
   furnaces: SerializedVec3[];
+  /** Stacks lying in the moat, from digging it and from what died there. */
+  litter: number;
 }
 
 /** Something to take from a chest before starting a job. */
@@ -93,6 +95,8 @@ export interface FurnaceLoad {
 
 export interface SerializedSite {
   center: SerializedVec3;
+  mineDepth?: number;
+  mineLevels?: number[];
 }
 
 export type TaskDescriptor =

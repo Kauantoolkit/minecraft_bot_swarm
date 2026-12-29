@@ -5,10 +5,11 @@ import { GlobalState, BotRecord, createGlobalState, applySnapshot } from './Glob
 import { DEFENSES, GoalKey, goalsOf, INDOOR_STAGES, NEED_PICKAXE, QUICK_JOBS } from './goals';
 import { taskForGoal } from './goalTasks';
 import { CHEST_SLOTS, Stock } from './Stock';
-import { chestSpots, GALLERIES, isAtBottom, isInsideWall, MINE_LANES } from '../domain/value-objects/BasePlan';
+import { chestSpots, isAtBottom, isInsideWall } from '../domain/value-objects/BasePlan';
 import {
   Base, ChosenFor, Colony, DELIVERIES_PER_BOT, flatDistance, HOME_RANGE, Spot,
 } from './Colony';
+import { Mine } from './Mine';
 import { Manhunt } from './Manhunt';
 import { ProgressWatch } from './ProgressWatch';
 import { Setbacks } from './Setbacks';
@@ -16,7 +17,7 @@ import { TerrainMap } from './TerrainMap';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 import {
-  countFood, countWhere, FOOD_RESERVE, hasStoneGear, ingotsFor, isEdible, isLog, missingFromSet, surplusOf,
+  countFood, countWhere, FOOD_RESERVE, hasStoneGear, ingotsFor, isEdible, isLog, missingFromSet, surplusOf, FILLERS,
 } from '../domain/value-objects/CarryPolicy';
 import { isNight, isTimeToReturn } from '../domain/value-objects/DayCycle';
 import { AT_SEA, MINE_ENDED, NO_TREES } from '../ipc/messages';
@@ -62,7 +63,10 @@ const NEED_GEAR: ReadonlySet<GoalKey> = new Set<GoalKey>(['moat', 'ladders', 'tr
 const HUNT_HEALTH = 16;
 const LAST_HUNT = 9_000;      // the animals can be far, and the night must not catch anybody there
 const TORCHES_LEFT = 4; // with fewer, it takes more before going down
-const PLUGS = 16; // earth or stone, for the caves the mine runs into
+const PLUGS = 48; // earth or stone, for the caves the mine runs into
+/** With fewer than these it goes all the way back for more: the next hole stays open. */
+const LAST_PLUGS = 4;
+const isFiller = (name: string) => FILLERS.includes(name);
 const TORCHES_DOWN = 12; // enough for the staircase
 const TORCH_COAL = 3; // to make them when there are none in the chests
 const ORE_TRIP = 128; // it is a long way down, so it stays as long as the bag allows
@@ -74,8 +78,8 @@ const ON_THE_WAY: ReadonlySet<TaskDescriptor['type']> = new Set<TaskDescriptor['
 /** Deeper than any valley around the base. */
 const DEEP = 12;
 const HOME_RADIUS = 4;
-const WORN_OUT = /^No tool to mine/;
-const LEAK = /^Could not close (water|lava) off/;
+const WORN_OUT = /^No (tool to mine|blocks left)/;
+const LEAK = /^Could not close (?:water|lava|cave) off at \(-?\d+, (-?\d+),/;
 /** Failures of the walk to the material. */
 const WALK_FAILED = /^could not reach the chest|^No way up|^Could not get to the base/;
 const BASE_LOG_MS = 30_000;
@@ -158,8 +162,7 @@ export class Orchestrator {
   private readonly stock = new Stock();
   private readonly fullChests = new Set<string>();
   private wasDark = false;
-  /** Tunnels of the mine of each base that are finished. */
-  private readonly endedLanes = new Map<string, Set<number>>();
+  private readonly mine = new Mine();
   /** When to try again a chest somebody could not get to. It still belongs to the base. */
   private readonly retryChestAt = new Map<string, number>();
   /** Where bots died and left what they carried. */
@@ -200,8 +203,8 @@ export class Orchestrator {
       this.reviewHunt(botId, true);
       const task = this.activeTasks.get(botId);
       if (rec && task?.type === 'harvest_moat') this.colony.finish(this.baseOf(rec), 'harvest');
-      if (rec?.position && task?.type === 'dig_mine' && isAtBottom(this.baseOf(rec).center, rec.position)) {
-        this.colony.finish(this.baseOf(rec), 'mine');
+      if (rec?.position && task?.type === 'dig_mine' && isAtBottom(task.params.site, rec.position)) {
+        if (this.mine.reach(this.baseOf(rec), task.params.site.mineDepth!)) this.colony.keep();
       }
       if (rec?.position && (task?.type === 'collect_wood' || task?.type === 'scout')) {
         this.reviewForest(this.baseOf(rec), this.toBlockPos(rec.position));
@@ -233,15 +236,16 @@ export class Orchestrator {
         this.scoutHeadings.set(botId, this.scoutHeadingOf(botId) + SCOUT_TURN);
       }
       if (task?.type === 'scout' || error === NO_TREES) return; // the search goes on
-      // A lake in front ends that gallery like its last block does. On the staircase it is in the way of everybody
-      const isFlooded = LEAK.test(error) && !!rec?.position && isAtBottom(this.baseOf(rec).center, rec.position);
-      if (rec && (error === MINE_ENDED || isFlooded) && task?.type === 'dig_mine') {
-        const ended = this.endedLanes.get(rec.base!) ?? new Set<number>();
-        this.endedLanes.set(rec.base!, ended.add(task.params.lane));
-        return; // the rest of the mine is fine
+      const leak = LEAK.exec(error);
+      if (rec && task?.type === 'dig_mine' && (leak || error === MINE_ENDED)) {
+        const { lane, site } = task.params;
+        // A lake in front ends a tunnel like its last block does. On the staircase, it ends everything below
+        const isOnStairs = !!leak && !!rec.position && !isAtBottom(site, rec.position);
+        if (!isOnStairs) this.mine.end({ depth: site.mineDepth!, lane });
+        if (!isOnStairs || this.stopMine(this.baseOf(rec), Number(leak[1]))) return; // the rest of the mine is fine
       }
       if (rec) rec.failCount++;
-      // Whoever cannot get in, or down from a treetop, or wore out its pickaxe, says nothing about the work or about the chest: the others go on
+      // Whoever cannot get in, or down from a treetop, or used up its pickaxe or its blocks, says nothing about the work or about the chest: the others go on
       const isItsOwn = !!rec && (WORN_OUT.test(error) || (WALK_FAILED.test(error) && !this.isInside(rec)));
       if (rec && !isItsOwn) this.reportSetback(rec);
       if (!isItsOwn && !this.progress.isStuck(botId)) this.reviewChest(error);
@@ -918,26 +922,36 @@ export class Orchestrator {
   }
 
   private siteOf(base: Base): SerializedSite {
-    return { center: base.center };
+    return this.mine.siteAt(base);
   }
 
-  /** The mine has room for one bot on each side of the staircase, and one in each gallery once it gets to the bottom. */
-  private mineTask(rec: BotRecord, id: string, base: Base, count: number): TaskDescriptor | null {
-    const taken = this.busyAt(rec, base, (_, task) => task.type === 'dig_mine')
-      .map(other => (this.activeTasks.get(other.botId) as Extract<TaskDescriptor, { type: 'dig_mine' }>).params.lane);
-    const lanes = MINE_LANES + (base.built?.includes('mine') ? GALLERIES : 0);
-    for (let lane = 0; lane < lanes; lane++) {
-      if (taken.includes(lane) || this.endedLanes.get(base.label)?.has(lane)) continue;
-      return { id, type: 'dig_mine', params: { site: this.siteOf(base), lane, count, supplies: [...this.plugSupplies(rec, base), ...this.torchSupplies(rec, base)] } };
+  private mineTask(rec: BotRecord, id: string, base: Base, count: number, wantsIron: boolean): TaskDescriptor | null {
+    const taken = this.busyAt(rec, base, (_, task) => task.type === 'dig_mine').map(other => {
+      const { lane, site } = (this.activeTasks.get(other.botId) as Extract<TaskDescriptor, { type: 'dig_mine' }>).params;
+      return { lane, depth: site.mineDepth! };
+    });
+    const spot = this.mine.next(base, taken, wantsIron);
+    if (!spot) return null;
+    if (this.mine.start(base, spot)) {
+      this.colony.keep();
+      this.adapter.shareSites(this.colony.sites()); // before the task, for the bot to know what is part of it
     }
-    return null;
+    const supplies = [...this.plugSupplies(rec, base), ...this.torchSupplies(rec, base)];
+    return { id, type: 'dig_mine', params: { site: this.mine.siteAt(base, spot.depth), lane: spot.lane, count, supplies } };
+  }
+
+  private stopMine(base: Base, obstacle: number): boolean {
+    if (!this.mine.stopAbove(base, obstacle)) return false;
+    this.colony.keep();
+    console.log(`[Orchestrator] water or a cavern at height ${obstacle}: the mine of ${base.label} stays above it`);
+    return true;
   }
 
   /** Something to close caves and water off with, for whoever goes down without any. */
   private plugSupplies(rec: BotRecord, base: Base): Supply[] {
     const isAtHome = !!rec.position && isInsideWall(base.center, rec.position);
-    const carried = countWhere(rec.inventory, name => name === 'dirt' || name === 'cobblestone');
-    return isAtHome && carried < PLUGS ? this.spare(base, name => name === 'dirt' || name === 'cobblestone', PLUGS) : [];
+    const carried = countWhere(rec.inventory, isFiller);
+    return carried < (isAtHome ? PLUGS : LAST_PLUGS) ? this.spare(base, isFiller, PLUGS) : [];
   }
 
   /** Torches for the way down, or what they are made of. Nobody comes back from the bottom just for it. */
@@ -979,6 +993,7 @@ export class Orchestrator {
       freeSlots: this.stock.freeSlots(chests),
       work: this.seen?.work ?? null,
       isClosed: this.hasWall(base),
+      litter: this.seen?.litter ?? 0,
       isHarvested: !!base.built?.includes('harvest'),
       stored: matches => this.stock.count(chests, matches),
     });
@@ -1050,10 +1065,10 @@ export class Orchestrator {
       const start = isFar || isBotFar ? forest : isOutOfRange ? base.center : undefined;
       return { id, type: 'collect_wood', params: { count: isFar ? FAR_WOOD : this.hasFurnace() ? WOOD_TRIP : FIRST_WOOD_TRIP, forest: start } };
     }
-    if (key === 'ore') return this.mineTask(rec, id, base, ORE_TRIP);
+    if (key === 'ore') return this.mineTask(rec, id, base, ORE_TRIP, true);
     // On a long trip the chest stays empty, and the others go on waiting for their tools
     const isEverybodyGeared = this.membersOf(base).every(member => hasStoneGear(member.inventory));
     const stoneTrip = this.hasFurnace() && isEverybodyGeared ? STONE_TRIP : FIRST_STONE_TRIP;
-    return key === 'stone' ? this.mineTask(rec, id, base, stoneTrip) : null;
+    return key === 'stone' ? this.mineTask(rec, id, base, stoneTrip, false) : null;
   }
 }
