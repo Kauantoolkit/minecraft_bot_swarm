@@ -31,7 +31,9 @@ export class Pilot {
     mfBot.once('spawn', () => {
       const Block = require('prismarine-block')(mfBot.registry) as BlockClass;
       this.body = new GameBody(mfBot, Block);
-      this.walker = new Walker(this.body, Block, () => colonyRules(mfBot));
+      this.walker = new Walker(
+        this.body, Block, () => colonyRules(mfBot), decision => console.log(`[Path] ${mfBot.username}: ${decision}`),
+      );
     });
     mfBot.on('physicsTick', () => this.tick());
     mfBot.on('death', () => this.setGoal(null));

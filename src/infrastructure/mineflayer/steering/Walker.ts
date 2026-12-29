@@ -65,6 +65,8 @@ export class Walker {
   /** The best way so far, and what it costs with the fights on it. */
   private draft: { path: Path; total: number } | null = null;
   private avoided: Vec3[] = [];
+  private compared: string[] = [];
+  private lastReport = '';
   private detours = 0;
   private plugTries = 0;
   private readonly stuckAt = new Map<string, number>();
@@ -74,6 +76,8 @@ export class Walker {
     private readonly Block: ConstructorParameters<typeof Terrain>[1],
     /** Asked again for each path, because what is allowed depends on where the body is. */
     private readonly rulesNow: () => Rules = () => NO_RULES,
+    /** Told what it compared, each time there were monsters to get around. */
+    private readonly report: (decision: string) => void = () => {},
   ) {
     this.rules = rulesNow();
   }
@@ -184,11 +188,10 @@ export class Walker {
       const priceOf = (met: typeof open) => (met ? this.rules.priceOf(met) : 0);
       const isWorthClosing = !!plug && priceOf(closed) < priceOf(open);
       const total = ticks + (isWorthClosing ? priceOf(closed) : priceOf(open));
+      this.compared.push(describe(moves, ticks, isWorthClosing ? closed : open, isWorthClosing, path.reaches));
       if (total < (this.draft?.total ?? Infinity)) this.draft = { path: isWorthClosing ? { ...path, plug: plug! } : path, total };
       if (!open) { // nobody on it, and every moment spent on looking for a better one they are closer
-        const { path: chosen } = this.draft!;
-        this.forgetDrafts();
-        return chosen;
+        return this.settleOn(this.draft!.path);
       }
       this.avoided.push(open.at, ...open.trail.filter((_, i) => i % 3 === 0));
     }
@@ -197,7 +200,15 @@ export class Walker {
       this.search = new Search(this.terrain(berth), start, this.destination!, effort, greed);
       return undefined;
     }
-    const chosen = this.draft?.path ?? null;
+    return this.settleOn(this.draft?.path ?? null);
+  }
+
+  private settleOn(chosen: Path | null): Path | null {
+    const [end] = chosen?.moves.slice(-1) ?? [];
+    const report = `${this.compared.join(' | ')} => ${end ? `goes to ${end.to}` : 'no way worth it'}`;
+    // With one way and nobody on it there was nothing to decide. The same thing twice in a row says nothing new
+    if (this.compared.length > 1 && report !== this.lastReport) this.report(report);
+    this.lastReport = report;
     this.forgetDrafts();
     return chosen;
   }
@@ -205,6 +216,7 @@ export class Walker {
   private forgetDrafts(): void {
     this.draft = null;
     this.avoided = [];
+    this.compared = [];
     this.detours = 0;
   }
 
@@ -472,6 +484,13 @@ export class Walker {
   private offsetTo(cell: Vec3): { x: number; z: number } {
     return { x: cell.x + 0.5 - this.body.position.x, z: cell.z + 0.5 - this.body.position.z };
   }
+}
+
+/** One of the ways it compared, in a few words. */
+function describe(moves: readonly Move[], ticks: number, met: Meeting | null, isClosed: boolean, reaches: boolean): string {
+  const seconds = (time: number) => `${Math.round(time / 20)}s`;
+  const fate = met ? `${met.mobs.map(({ name }) => name).join('+')} at ${met.at} in ${seconds(met.ticks)}` : 'clear';
+  return `${moves.length} moves, ${seconds(ticks)}${reaches ? '' : ' (part of the way)'}${isClosed ? ', closing behind' : ''}: ${fate}`;
 }
 
 /** Where they walk too, or right next to it: only two blocks into the rock does the bot have a way of its own. */
