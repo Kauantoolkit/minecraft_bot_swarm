@@ -25,13 +25,16 @@ const SPAWNER_RANGE = 34;
 const HAUNTED_COST = 2_000;
 const SMELT_MS = 10_000;
 
-/** Ground where a base can be dug, and how much of it is missing because of caves. */
+/** Where the feet go in the middle of a base, and about how many blocks have to be moved for it. */
+export interface Place { center: Vec3; cost: number }
+
+/** Ground where a base can be dug, and how much of it is missing, because of caves or sand. */
 interface Land extends Ground { hollows: number }
 
 /** Choosing the place for a base, and working at its furnaces. */
 export class BaseBehavior {
-  /** The flattest dry place around. Returns where the feet go in the middle of it. */
-  survey(domainBot: Bot, near: Vec3, isExact: boolean, rejected: Vec3[]): Vec3 | null {
+  /** The flattest dry place around. */
+  survey(domainBot: Bot, near: Vec3, isExact: boolean, rejected: Vec3[]): Place | null {
     const mfBot = this.require(domainBot);
     const columns = new Map<string, Land | null>();
     const columnAt = (x: number, z: number): Land | null => {
@@ -42,7 +45,7 @@ export class BaseBehavior {
     };
 
     const spawners = mfBot.findBlocks({ matching: mfBot.registry.blocksByName.spawner.id, maxDistance: SURVEY_RADIUS * 2, count: 16 });
-    const places: Array<{ center: Vec3; cost: number }> = [];
+    const places: Place[] = [];
     for (let dx = -SURVEY_RADIUS; dx <= SURVEY_RADIUS; dx += SURVEY_STEP) {
       for (let dz = -SURVEY_RADIUS; dz <= SURVEY_RADIUS; dz += SURVEY_STEP) {
         const [x, z] = [near.x + dx, near.z + dz];
@@ -71,10 +74,9 @@ export class BaseBehavior {
       return Math.max(0, (distances[TREES_NEEDED - 1] ?? SURVEY_RADIUS * 2) - WOOD_RANGE);
     };
     if (!isExact) for (const place of places) place.cost += farFromWood(place.center) * WALK_COST;
-    const best = places.reduce<{ center: Vec3; cost: number } | null>((a, b) => (a && a.cost <= b.cost ? a : b), null);
+    const best = places.reduce<Place | null>((a, b) => (a && a.cost <= b.cost ? a : b), null);
     if (!best) return null; // water all around
-    console.log(`[Base] ${domainBot.username}: the base goes at ${best.center} (cost ${Math.round(best.cost)})`);
-    return best.center;
+    return best;
   }
 
   /** Null for water, ice over it, land not loaded or the bottom of a chasm. */

@@ -23,7 +23,7 @@ import { ExploreBehavior } from './behaviors/ExploreBehavior';
 import { InventoryBehavior } from './behaviors/InventoryBehavior';
 import { MiningBehavior, DepositFn } from './behaviors/MiningBehavior';
 import { ChestSeenFn, StorageBehavior } from './behaviors/StorageBehavior';
-import { BaseBehavior } from './behaviors/BaseBehavior';
+import { BaseBehavior, Place } from './behaviors/BaseBehavior';
 import type { BaseSite } from '../../domain/value-objects/BasePlan';
 import type { Stage } from '../../domain/value-objects/Blueprint';
 import { CraftingBehavior } from './behaviors/CraftingBehavior';
@@ -44,6 +44,10 @@ import { Vec3 } from 'vec3';
 import type { IBotAdapter } from './IBotAdapter';
 
 const WAYS_TO_LAND = 6;
+/** Any ground will do in the end. */
+const WAYS_TO_FLAT_LAND = 3;
+/** Blocks to move before the first one is placed. On flat ground it is under a hundred. */
+const POOR_GROUND = 300;
 
 export class MineflayerAdapter implements IBotAdapter {
   private readonly metaStore = new MetaStore();
@@ -307,24 +311,32 @@ export class MineflayerAdapter implements IBotAdapter {
 
   // ── Building the base ─────────────────────────────────────────────────────
 
-  /** A place for the base: at the one picked, or the best around the bot. With only water around it goes looking for land. */
+  /**
+   * A place for the base: at the one picked, or the best around the bot. With
+   * only water around, or a mountainside, it goes looking: a walk takes less
+   * than moving a hill by hand.
+   */
   async findSite(domainBot: Bot, picked: Vec3 | null, rejected: Vec3[]): Promise<Vec3> {
     const isExact = picked !== null;
-    const near = picked ?? MetaStore.mfBot(domainBot)!.entity.position.floored();
-    let site = this.baseBehavior.survey(domainBot, near, isExact, rejected);
+    let best: Place | null = null;
+    const isGood = () => !!best && (isExact || best.cost <= POOR_GROUND);
+    const look = (near: Vec3) => {
+      const place = this.baseBehavior.survey(domainBot, near, isExact, rejected);
+      if (place && (!best || place.cost < best.cost)) best = place;
+      return isGood();
+    };
+    look(picked ?? MetaStore.mfBot(domainBot)!.entity.position.floored());
     const start = Math.random() * Math.PI * 2;
-    for (let way = 0; way < WAYS_TO_LAND && !site; way++) {
-      const isLand = () => {
-        const { position } = MetaStore.mfBot(domainBot)!.entity;
-        site = this.baseBehavior.survey(domainBot, position.floored(), isExact, rejected);
-        return site !== null;
-      };
-      await this.travelBehavior.scout(domainBot, start + (way * Math.PI * 2) / WAYS_TO_LAND, isLand).catch((err: Error) => {
+    for (let way = 0; way < (best ? WAYS_TO_FLAT_LAND : WAYS_TO_LAND) && !isGood(); way++) {
+      const isFound = () => look(MetaStore.mfBot(domainBot)!.entity.position.floored());
+      await this.travelBehavior.scout(domainBot, start + (way * Math.PI * 2) / WAYS_TO_LAND, isFound).catch((err: Error) => {
         if (err.message === 'cancelled') throw err;
       });
     }
-    if (!site) throw new Error('No dry land for a base here');
-    return site;
+    if (!best) throw new Error('No dry land for a base here');
+    const { center, cost } = best as Place;
+    console.log(`[Base] ${domainBot.username}: the base goes at ${center} (cost ${Math.round(cost)})`);
+    return center;
   }
 
   seesWood(domainBot: Bot): boolean {

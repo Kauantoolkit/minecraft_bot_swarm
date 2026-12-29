@@ -25,15 +25,15 @@ async function waitUntilGone(mfBot: MineflayerBot, id: number): Promise<void> {
   while (mfBot.entities[id] && Date.now() < until) await sleep(50);
 }
 
-/** Walks over the items lying around a position, until none is left or time runs out. */
-export async function collectDrops(mfBot: MineflayerBot, around: Vec3, radius = 5, maxMs = 6_000): Promise<void> {
+/** Walks over the items lying around a position and not below `lowest`, until none is left or time runs out. */
+export async function collectDrops(mfBot: MineflayerBot, around: Vec3, radius = 5, maxMs = 6_000, lowest = -Infinity): Promise<void> {
   const deadline = Date.now() + maxMs;
   const unreachable = new Set<number>();
   await sleep(300); // drops take a moment to appear and to land
 
   while (Date.now() < deadline) {
     const drop = Object.values(mfBot.entities)
-      .filter(e => e.name === 'item' && !unreachable.has(e.id) && e.position.distanceTo(around) < radius)
+      .filter(e => e.name === 'item' && !unreachable.has(e.id) && e.position.y >= lowest && e.position.distanceTo(around) < radius)
       .sort((a, b) => a.position.distanceTo(mfBot.entity.position) - b.position.distanceTo(mfBot.entity.position))[0];
     if (!drop) return;
 

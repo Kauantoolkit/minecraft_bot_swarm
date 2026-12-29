@@ -6,8 +6,10 @@ import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { BaseSite, isInMoat } from '../../../domain/value-objects/BasePlan';
 import { basePlan, isReady, judge, materialFor, Part, Stage, STAGES } from '../../../domain/value-objects/Blueprint';
+import { countWhere } from '../../../domain/value-objects/CarryPolicy';
 import type { Inspection } from '../../../ipc/messages';
 import { MetaStore } from '../BotMeta';
+import { collectDrops } from './drops';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
 
 /** From the eyes to the nearest side of a block, as for any player. */
@@ -29,6 +31,9 @@ const CENTER_MS = 1_500;
 /** Clicking on these opens them. */
 const NO_SUPPORT = /chest|crafting_table|furnace|_fence_gate|_trapdoor|ladder|torch/;
 /** Stone first where the plan has stone: it is one cell less to change later. */
+/** Earth and stone a builder keeps on itself out of what it digs. */
+const LOAD = 128;
+const GATHERING_MS = 5_000;
 const EARTH = ['cobblestone', 'coarse_dirt', 'dirt'];
 const AROUND = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].map(([x, y, z]) => new Vec3(x, y, z));
 const FACING: Record<string, Vec3> = { east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0), south: new Vec3(0, 0, 1), north: new Vec3(0, 0, -1) };
@@ -77,6 +82,7 @@ export class BuildBehavior {
     const begun = new Set<Stage>();
     let done = 0;
     let failedWalks = 0;
+    let hasDug = false;
     try {
       for (;;) {
         await waitForPeace(mfBot);
@@ -104,7 +110,14 @@ export class BuildBehavior {
         const own = now.filter(flaw => !isTakenByOther(mfBot, flaw.cell));
         const next = nearby(mfBot, own.length > 0 ? own : now);
         if (next) {
-          if (await this.act(mfBot, next)) done++; else strike(next);
+          if (await this.act(mfBot, next)) { done++; hasDug ||= /dig|swap/.test(actFor(next)); } else strike(next);
+          continue;
+        }
+        if (hasDug) {
+          // What the next stages are made of, and it is gone in five minutes. Not from the bottom of a moat with no ladder yet
+          hasDug = false;
+          const { position } = mfBot.entity;
+          if (loadOf(mfBot) < LOAD) await collectDrops(mfBot, position, 5, GATHERING_MS, position.y - 1.5);
           continue;
         }
         const targets = [...(own.length > 0 ? own : now)].sort((a, b) => distanceTo(mfBot, a.cell) - distanceTo(mfBot, b.cell)).slice(0, TARGETS);
@@ -200,6 +213,8 @@ function actFor({ part, block, stage }: Flaw): Act {
   // Grass and snow make way by themselves; a torch or a flower does not
   return block.boundingBox === 'empty' && !isLiquid(block) && !/air|short_grass|^snow$/.test(block.name) ? 'dig' : 'place';
 }
+
+function loadOf(mfBot: MineflayerBot): number { return countWhere(mfBot.inventory.items(), name => EARTH.includes(name)); }
 
 function isInside({ at }: Part): boolean { return Math.max(Math.abs(at.x), Math.abs(at.z)) <= 6 && at.y >= -1; }
 
