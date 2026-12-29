@@ -19,7 +19,7 @@ import { Vec3 } from 'vec3';
 import {
   countFood, countWhere, FOOD_RESERVE, hasStoneGear, ingotsFor, isEdible, isLog, missingFromSet, surplusOf,
 } from '../domain/value-objects/CarryPolicy';
-import { isNight } from '../domain/value-objects/DayCycle';
+import { isNight, isTimeToReturn } from '../domain/value-objects/DayCycle';
 import { AT_SEA, MINE_ENDED, MOAT_UNFINISHED, NO_TREES, NOTHING_TO_CARRY, ROOF_UNFINISHED, WALL_UNFINISHED, WATER_LOST } from '../ipc/messages';
 import type { BotSnapshot, ItemSummary, SerializedSite, SerializedVec3, Supply, TaskDescriptor, TerrainCell } from '../ipc/messages';
 
@@ -72,6 +72,8 @@ const ORE_TRIP = 128; // it is a long way down, so it stays as long as the bag a
 /** Closer than this, there is time to get home at dusk. */
 const HOME_BEFORE_DARK = 48;
 const HOME_BY_STAIRS = 100;
+/** Already going somewhere safe, or busy with getting out of trouble. */
+const ON_THE_WAY: ReadonlySet<TaskDescriptor['type']> = new Set<TaskDescriptor['type']>(['travel', 'deposit', 'recover', 'break_free', 'chase']);
 /** Deeper than any valley around the base. */
 const DEEP = 12;
 const HOME_RADIUS = 4;
@@ -462,7 +464,8 @@ export class Orchestrator {
       if (rec.taskStatus === 'running') {
         if (current !== 'break_free' && this.progress.isStuck(bot.id)) this.adapter.cancelTask(bot.id);
         const joinedOrLeftHunt = !isNight(rec.timeOfDay) && (current === 'chase') !== !!this.manhunt.assignmentOf(bot.id);
-        if (lateForShelter || joinedOrLeftHunt) this.adapter.cancelTask(bot.id);
+        const isLateOutside = this.isDueHome(rec) && !!current && !ON_THE_WAY.has(current);
+        if (lateForShelter || joinedOrLeftHunt || isLateOutside) this.adapter.cancelTask(bot.id);
         continue;
       }
 
@@ -585,6 +588,8 @@ export class Orchestrator {
   private isSafeAtNight(rec: BotRecord): boolean {
     const task = this.activeTasks.get(rec.botId);
     if (!task || !this.hasWall(this.baseOf(rec))) return false;
+    // Making tools at the table, and not out there cutting the wood for them
+    if (task.type === 'gear') return !!rec.position && isInsideWall(this.baseOf(rec).center, rec.position);
     return INDOOR_TASKS.has(task.type) || (task.type === 'hunt' && !!task.params.chestPos);
   }
 
@@ -604,12 +609,21 @@ export class Orchestrator {
 
   /** Work for the night at home, or null when the bot has to dig a shelter where it is. */
   private nightTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
-    if (!this.hasWall(base) || !rec.position || rec.failCount >= MAX_FAILS) return null;
+    if (!this.hasWall(base) || !rec.position) return null;
+    const isBelow = rec.position.y < base.center.y - DEEP && flatDistance(rec.position, base.center) <= HOME_BY_STAIRS;
+    if (rec.failCount >= MAX_FAILS) {
+      if (isInsideWall(base.center, rec.position)) {
+        rec.failCount = 0;
+        return { id, type: 'idle', params: {} };
+      }
+      // Down there a hole is next to a cave or to water, and the stairs lead home
+      const isGivingUp = rec.failCount > MAX_FAILS * 2;
+      return isBelow && !isGivingUp ? { id, type: 'travel', params: { destination: base.center, radius: HOME_RADIUS } } : null;
+    }
     const isInMine = this.activeTasks.get(rec.botId)?.type === 'dig_mine' && rec.position.y < base.center.y - MINE_DEPTH;
     if (!isInMine && !isInsideWall(base.center, rec.position)) {
       // From the bottom of the mine the way home is the staircase, dark outside or not
-      const isDeep = rec.position.y < base.center.y - DEEP;
-      if (flatDistance(rec.position, base.center) > (isDeep ? HOME_BY_STAIRS : HOME_BEFORE_DARK)) return null;
+      if (!isBelow && flatDistance(rec.position, base.center) > HOME_BEFORE_DARK) return null;
       return { id, type: 'travel', params: { destination: base.center, radius: HOME_RADIUS } };
     }
 
@@ -622,7 +636,7 @@ export class Orchestrator {
     }
     const watch = this.watchTask(rec, id, base);
     if (watch) return watch;
-    const work = hasStoneGear(rec.inventory) ? this.nextGoalTask(rec, id, base, true) : null;
+    const work = hasStoneGear(rec.inventory) ? this.nextGoalTask(rec, id, base, true) : this.gearTask(rec, id, base, true);
     return work ?? { id, type: 'idle', params: {} };
   }
 
@@ -708,6 +722,15 @@ export class Orchestrator {
     if (this.colony.reportFailure(base)) {
       console.log(`[Orchestrator] ${base.label} moves on to (${base.center.x}, ${base.center.z})`);
     }
+  }
+
+  /** Whoever leaves only at dusk is caught half way, with no place to hide. */
+  private isDueHome(rec: BotRecord): boolean {
+    const base = this.baseOf(rec);
+    if (!base.reached || !base.isPlanned || !rec.position || this.woodless.has(base.label)) return false;
+    if (rec.position.y < base.center.y - DEEP) return false; // down in the mine it is always dark
+    const distance = flatDistance(rec.position, base.center);
+    return distance > HOME_BEFORE_DARK && isTimeToReturn(rec.timeOfDay, distance);
   }
 
   // ── Links between the main base and the outposts ──────────────────────────
@@ -887,6 +910,9 @@ export class Orchestrator {
     }
     const scouting = this.scoutTask(rec, id, base);
     if (scouting) return scouting;
+    if (this.isDueHome(rec) && rec.failCount < MAX_FAILS) {
+      return { id, type: 'travel', params: { destination: home, radius: HOME_RADIUS } };
+    }
     // The place comes first, so nobody digs where the base will be
     const isSurveyed = base.isPlanned || this.busyAt(rec, base, (_, task) => task.type === 'survey').length > 0;
     if (!isSurveyed && !this.isAwayFrom(base, rec) && rec.failCount < MAX_FAILS) {
@@ -909,21 +935,8 @@ export class Orchestrator {
       const around = away && rec.position ? this.toBlockPos(rec.position) : home;
       return { id, type: 'wander', params: { home: around, radius: 48 } };
     }
-    // A wooden pickaxe is enough to start on the base; the rest waits for the first stone out of its mine
-    const isStone = (name: string) => name === 'cobblestone';
-    const stoneShort = Math.max(0, STONE_FOR_TOOLS - countWhere(rec.inventory, isStone));
-    const hasPickaxe = countWhere(rec.inventory, name => name.endsWith('_pickaxe')) > 0;
-    const storedStone = this.spare(base, isStone, stoneShort);
-    const canUpgrade = storedStone.reduce((sum, { count }) => sum + count, 0) === stoneShort;
-    // Tools are made at the table of the base, from the wood in its chest. Until then there is
-    // work for bare hands: the yard, the table, the chest and the wood itself
-    const logs = this.spare(base, isLog, LOGS_FOR_TOOLS);
-    const hasLogs = countWhere(rec.inventory, isLog) + logs.reduce((sum, { count }) => sum + count, 0) >= LOGS_FOR_TOOLS;
-    const canMakePickaxe = !hasPickaxe && this.isSettled(base) && hasLogs;
-    if (canMakePickaxe || (canUpgrade && this.isSettled(base) && !hasStoneGear(rec.inventory))) {
-      const supplies = [...logs, ...storedStone];
-      return { id, type: 'gear', params: { supplies, home, forest: this.forests.get(base.label) } };
-    }
+    const gear = this.gearTask(rec, id, base);
+    if (gear) return gear;
     const recovery = this.recoverTask(rec, id);
     if (recovery) return recovery;
     const trip = countFood(rec.inventory) >= MIN_FOOD || this.isAwayFrom(base, rec) ? this.haulTask(rec, id, base) : null;
@@ -947,6 +960,28 @@ export class Orchestrator {
     if (chestPos && this.hasMuchToDeposit(rec)) return { id, type: 'deposit', params: { chestPos } };
 
     return this.colonyWork(rec, id, base);
+  }
+
+  /**
+   * The tools a bot is missing, as soon as the base has what they take. A wooden
+   * pickaxe is enough to start on the base; the rest waits for the first stone out
+   * of its mine. At night only with everything in the chest, as nobody goes out for it.
+   */
+  private gearTask(rec: BotRecord, id: string, base: Base, indoorsOnly = false): TaskDescriptor | null {
+    if (!this.isSettled(base) || hasStoneGear(rec.inventory)) return null;
+    const isStone = (name: string) => name === 'cobblestone';
+    const stoneShort = Math.max(0, STONE_FOR_TOOLS - countWhere(rec.inventory, isStone));
+    const hasPickaxe = countWhere(rec.inventory, name => name.endsWith('_pickaxe')) > 0;
+    const storedStone = this.spare(base, isStone, stoneShort);
+    const canUpgrade = storedStone.reduce((sum, { count }) => sum + count, 0) === stoneShort;
+    // Tools are made at the table of the base, from the wood in its chest. Until then there is
+    // work for bare hands: the yard, the table, the chest and the wood itself
+    const logs = this.spare(base, isLog, LOGS_FOR_TOOLS);
+    const hasLogs = countWhere(rec.inventory, isLog) + logs.reduce((sum, { count }) => sum + count, 0) >= LOGS_FOR_TOOLS;
+    const canStart = indoorsOnly ? canUpgrade && hasLogs : canUpgrade || (!hasPickaxe && hasLogs);
+    if (!canStart) return null;
+    const forest = indoorsOnly ? undefined : this.forests.get(base.label);
+    return { id, type: 'gear', params: { supplies: [...logs, ...storedStone], home: base.center, forest } };
   }
 
   /** What the base has for a bot's own things. What is missing it gathers by itself. */
@@ -1113,6 +1148,7 @@ export class Orchestrator {
       members: members.length,
       ironPickaxes: members.filter(hasPickaxe).length,
       ingotsToOutfit: members.reduce((sum, m) => sum + ingotsFor(missingFromSet(m.inventory)), 0),
+      bringsChest: !!base.trade,
       chests: this.chestsOf(base).length,
       freeSlots: this.stock.freeSlots(chests),
       built: new Set(base.built),
@@ -1188,6 +1224,7 @@ export class Orchestrator {
   }
 
   private tradeTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
-    return base.trade ? this.gatheringTask(base.trade, rec, id, base) : null;
+    if (!base.trade || (base.trade === 'food' && rec.timeOfDay > LAST_HUNT)) return null;
+    return this.gatheringTask(base.trade, rec, id, base);
   }
 }

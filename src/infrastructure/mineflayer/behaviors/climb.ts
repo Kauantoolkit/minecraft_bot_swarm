@@ -10,6 +10,8 @@ const SIDES = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec
 const TREE = /_(leaves|log)$|mushroom/;
 const ROOF_HEIGHT = 48;
 const CLIMB_MS = 150_000;
+/** How far to go sideways, looking for a roof that can be opened. */
+const MAX_ASIDE = 12;
 
 /** With ground overhead, and not just under a tree or a ledge. */
 export function isUnderground(mfBot: MineflayerBot): boolean {
@@ -71,6 +73,7 @@ export async function climbOut(mfBot: MineflayerBot, towards: Vec3): Promise<voi
 
   const deadline = Date.now() + CLIMB_MS;
   let side: Vec3 | null = null;
+  let aside = 0;
   while (Date.now() < deadline && isStuck()) {
     await waitForPeace(mfBot);
     const feet = mfBot.entity.position.floored();
@@ -78,9 +81,19 @@ export async function climbOut(mfBot: MineflayerBot, towards: Vec3): Promise<voi
     const options: Vec3[] = side ? [side] : [];
     options.push(...SIDES.filter(s => s !== side)
       .sort((a, b) => feet.plus(a).xzDistanceTo(towards) - feet.plus(b).xzDistanceTo(towards)));
+    const last = side;
     side = null;
     for (const option of options) {
       if (!await stepUp(mfBot, feet, option)) continue;
+      side = option;
+      break;
+    }
+    if (side) continue;
+    // With water over the roof there is no way up from here, but there can be one a few blocks away
+    for (const option of options) {
+      const isBack = last !== null && option.equals(last.scaled(-1));
+      if (isBack || aside >= MAX_ASIDE || !await stepAside(mfBot, feet, option)) continue;
+      aside++;
       side = option;
       break;
     }
@@ -90,7 +103,21 @@ export async function climbOut(mfBot: MineflayerBot, towards: Vec3): Promise<voi
 
 async function stepUp(mfBot: MineflayerBot, feet: Vec3, side: Vec3): Promise<boolean> {
   const next = feet.plus(side).offset(0, 1, 0);
-  const cells = [feet.offset(0, 2, 0), next.offset(0, 1, 0), next];
+  const floor = next.offset(0, -1, 0);
+  if (!await open(mfBot, feet, [feet.offset(0, 2, 0), next.offset(0, 1, 0), next])) return false;
+  if (!isSolid(mfBot.blockAt(floor)) && !await fillCell(mfBot, floor)) return false;
+  return goTo(mfBot, new goals.GoalBlock(next.x, next.y, next.z), 5_000);
+}
+
+async function stepAside(mfBot: MineflayerBot, feet: Vec3, side: Vec3): Promise<boolean> {
+  const next = feet.plus(side);
+  if (!isSolid(mfBot.blockAt(next.offset(0, -1, 0)))) return false;
+  if (!await open(mfBot, feet, [next.offset(0, 1, 0), next])) return false;
+  return goTo(mfBot, new goals.GoalBlock(next.x, next.y, next.z), 5_000);
+}
+
+/** Digs the cells that are not free yet. Returns false, with nothing dug, when one of them must stay closed. */
+async function open(mfBot: MineflayerBot, feet: Vec3, cells: Vec3[]): Promise<boolean> {
   // In a flooded hole every way out is next to water, which is already in
   const isWet = [feet, feet.offset(0, 1, 0)].some(cell => mfBot.blockAt(cell)?.name === 'water');
   if (cells.some(cell => isBuiltGround(cell) || isDangerousToOpen(mfBot, cell, isWet))) return false;
@@ -106,7 +133,5 @@ async function stepUp(mfBot: MineflayerBot, feet: Vec3, side: Vec3): Promise<boo
       await waitForPeace(mfBot);
     }
   }
-  const floor = next.offset(0, -1, 0);
-  if (!isSolid(mfBot.blockAt(floor)) && !await fillCell(mfBot, floor)) return false;
-  return goTo(mfBot, new goals.GoalBlock(next.x, next.y, next.z), 5_000);
+  return true;
 }
