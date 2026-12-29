@@ -10,6 +10,7 @@ import { countWhere } from '../src/domain/value-objects/CarryPolicy';
 import type { ItemSummary, StageWork } from '../src/ipc/messages';
 import { taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
 import { BaseStatus, DEFENSES, goalsOf } from '../src/orchestrator/goals';
+import { isHeadUnderWater } from '../src/infrastructure/mineflayer/behaviors/BreathBehavior';
 import { inletsOf } from '../src/infrastructure/mineflayer/behaviors/sealing';
 import { Mine, MineOwner } from '../src/orchestrator/Mine';
 import { Stock } from '../src/orchestrator/Stock';
@@ -231,4 +232,15 @@ test('earth is stone under the ground, and nothing in the wall', () => {
 test('from the gate to the wall everything counts as home', () => {
   assert.ok(isInsideWall(O, { x: 5.5, y: 0, z: 0.5 }));
   assert.ok(!isInsideWall(O, { x: 10.5, y: 0, z: 0.5 }));
+});
+
+test('a head over running water is out of the water', () => {
+  const at = (level: number, y: number, isDeep = false) => isHeadUnderWater({
+    entity: { position: new Vec3(0, y, 0) },
+    blockAt: (cell: Vec3) => ({ name: cell.y < 2 || isDeep ? 'water' : 'air', getProperties: () => ({ level }) }),
+  } as unknown as Parameters<typeof isHeadUnderWater>[0]);
+  assert.ok(at(0, 0.2)); // still water, up to the eyes
+  assert.ok(!at(3, 0.2));
+  assert.ok(!at(0, 0.3));
+  assert.ok(at(3, 0.2, true));
 });

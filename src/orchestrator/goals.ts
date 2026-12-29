@@ -38,6 +38,8 @@ export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'works
 export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore', 'waterworks', 'lining']);
 /** What closes the base. While any of it is missing everybody in there is in danger. */
 export const DEFENSES: readonly Stage[] = ['yard', 'moat', 'ladders', 'wall', 'gate', 'roof', 'traps', 'light'];
+/** With these up a night at home is better than one in a hole outside. The roof is work for that night. */
+export const ENCLOSURE: readonly Stage[] = ['yard', 'wall', 'gate', 'light'];
 /** Those that can be built from behind the wall. */
 export const INDOOR_STAGES: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'workshop', 'storage', 'light', 'wall', 'gate', 'roof']);
 

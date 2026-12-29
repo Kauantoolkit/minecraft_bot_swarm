@@ -8,6 +8,7 @@ const LOW_AIR = 8;
 const SAFE_AIR = 16;
 const FULL_AIR = 20;
 const REPLAN_MS = 4_000;
+const EYE_HEIGHT = 1.62;
 
 /**
  * Keeps the bot at the surface of deep water while it thinks or waits. Left
@@ -32,15 +33,26 @@ export function keepAfloat(mfBot: MineflayerBot): void {
 }
 
 /**
+ * Running water does not fill its block. Taking it for full, a bot with its head
+ * out went on rising for air for good, and every task waits for that to end.
+ */
+export function isHeadUnderWater(mfBot: MineflayerBot): boolean {
+  const eyes = mfBot.entity.position.offset(0, EYE_HEIGHT, 0);
+  const block = mfBot.blockAt(eyes);
+  if (block?.name !== 'water') return false;
+  if (mfBot.blockAt(eyes.offset(0, 1, 0))?.name === 'water') return true;
+  const level = Number(block.getProperties().level); // 0 is still water, from 8 on it is falling
+  const depth = (level >= 8 ? 8 : 8 - level) / 9;
+  return eyes.y - Math.floor(eyes.y) < depth;
+}
+
+/**
  * Brings the bot up for air before it drowns, whatever it is doing. While it
  * lasts, tasks and combat keep their hands off the controls.
  */
 export function watchBreath(mfBot: MineflayerBot): void {
   const runtime = runtimeOf(mfBot);
   let replanAt = 0;
-
-  const isHeadUnderWater = (): boolean =>
-    mfBot.blockAt(mfBot.entity.position.offset(0, 1.62, 0))?.name === 'water';
 
   const finish = (): void => {
     runtime.surfacing = false;
@@ -73,7 +85,7 @@ export function watchBreath(mfBot: MineflayerBot): void {
       return;
     }
     const air = mfBot.oxygenLevel ?? 20;
-    const submerged = isHeadUnderWater();
+    const submerged = isHeadUnderWater(mfBot);
 
     if (!runtime.surfacing) {
       if (!submerged || air > LOW_AIR) return;

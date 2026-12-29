@@ -2,7 +2,7 @@ import { IBotRepository } from '../domain/repositories/IBotRepository';
 import { WorkerCommandAdapter } from '../worker/WorkerCommandAdapter';
 import { StorageCache } from '../infrastructure/storage/StorageCache';
 import { GlobalState, BotRecord, createGlobalState, applySnapshot } from './GlobalState';
-import { DEFENSES, GoalKey, goalsOf, INDOOR_STAGES, NEED_PICKAXE, QUICK_JOBS } from './goals';
+import { DEFENSES, ENCLOSURE, GoalKey, goalsOf, INDOOR_STAGES, NEED_PICKAXE, QUICK_JOBS } from './goals';
 import { taskForGoal } from './goalTasks';
 import { CHEST_SLOTS, Stock } from './Stock';
 import { chestSpots, isAtBottom, isInsideWall } from '../domain/value-objects/BasePlan';
@@ -451,7 +451,7 @@ export class Orchestrator {
       }
       this.progress.observe(rec, this.activeTasks.get(bot.id));
       if (rec.taskStatus === 'running') {
-        if (current !== 'break_free' && this.progress.isStuck(bot.id)) this.adapter.cancelTask(bot.id);
+        if (this.progress.isStuck(bot.id)) this.adapter.cancelTask(bot.id);
         const joinedOrLeftHunt = !isNight(rec.timeOfDay) && (current === 'chase') !== !!this.manhunt.assignmentOf(bot.id);
         const isLateOutside = this.isDueHome(rec) && !!current && !ON_THE_WAY.has(current);
         if (lateForShelter || joinedOrLeftHunt || isLateOutside) this.adapter.cancelTask(bot.id);
@@ -547,6 +547,11 @@ export class Orchestrator {
   /** From the first time it was whole. What is destroyed later is mended, and nobody goes to sleep in a hole because of it. */
   private hasWall(base: Base): boolean { return !!base.built?.includes(CLOSED); }
 
+  /** Somewhere to spend the night, finished or not. */
+  private isEnclosed(base: Base): boolean {
+    return this.hasWall(base) || (!!this.seen && ENCLOSURE.every(stage => !this.seen!.work[stage]));
+  }
+
   /** Compared with the plan: what stands, what is missing, and which chests there are. */
   private reviewBase(center: SerializedVec3, inspection: Inspection): void {
     const base = this.colony.base();
@@ -565,7 +570,7 @@ export class Orchestrator {
   /** What it is doing keeps it behind the wall or in the mine. */
   private isSafeAtNight(rec: BotRecord): boolean {
     const task = this.activeTasks.get(rec.botId);
-    if (!task || !this.hasWall(this.baseOf(rec))) return false;
+    if (!task || !this.isEnclosed(this.baseOf(rec))) return false;
     // Making tools at the table, and not out there cutting the wood for them
     if (task.type === 'gear') return !!rec.position && isInsideWall(this.baseOf(rec).center, rec.position);
     return this.isIndoorTask(task) || (task.type === 'hunt' && !!task.params.chestPos);
@@ -597,7 +602,7 @@ export class Orchestrator {
 
   /** Work for the night at home, or null when the bot has to dig a shelter where it is. */
   private nightTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
-    if (!this.hasWall(base) || !rec.position) return null;
+    if (!this.isEnclosed(base) || !rec.position) return null;
     const isBelow = rec.position.y < base.center.y - DEEP && flatDistance(rec.position, base.center) <= HOME_BY_STAIRS;
     if (rec.failCount >= MAX_FAILS) {
       if (isInsideWall(base.center, rec.position)) {
@@ -630,7 +635,7 @@ export class Orchestrator {
 
   /** One bot at the gate from before dusk to dawn, dressed in iron because skeletons shoot from outside. */
   private watchTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
-    if ((rec.timeOfDay ?? 0) < WATCH_FROM || !this.hasWall(base) || missingFromSet(rec.inventory).length > 0) return null;
+    if ((rec.timeOfDay ?? 0) < WATCH_FROM || !this.isEnclosed(base) || missingFromSet(rec.inventory).length > 0) return null;
     if (rec.health < WATCH_HEALTH || this.busyAt(rec, base, (_, task) => task.type === 'keep_watch').length > 0) return null;
     return { id, type: 'keep_watch', params: { site: this.siteOf(base) } };
   }

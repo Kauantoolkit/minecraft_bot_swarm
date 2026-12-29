@@ -5,6 +5,7 @@ import { isBuiltGround } from '../sites';
 import { climbOut } from './climb';
 import { goTo, sleep, waitForPeace } from './navigation';
 import { isSolid } from './placement';
+import { cutOff } from './sealing';
 
 const AWAY = 10;
 const DIRECTIONS = 4;
@@ -19,10 +20,18 @@ const MAX_LAYERS = 12;
 export async function breakFree(mfBot: MineflayerBot): Promise<void> {
   const from = mfBot.entity.position.clone();
   if (await walkAway(mfBot, from)) return;
+  // A path never opens rock next to water, so in a flooded pocket every wall is closed until the water is
+  const feet = from.floored();
+  if (isRoofed(mfBot, feet) && await cutOff(mfBot, [feet, feet.offset(0, 1, 0)], () => false) > 0 && await walkAway(mfBot, from)) return;
   await climbOut(mfBot, from.offset(AWAY, 0, 0));
   await digDown(mfBot);
   if (await walkAway(mfBot, from)) return;
   throw new Error('No way out of here');
+}
+
+/** Under rock, and not swimming in a lake. */
+function isRoofed(mfBot: MineflayerBot, feet: Vec3): boolean {
+  return [2, 3, 4].some(height => isSolid(mfBot.blockAt(feet.offset(0, height, 0))));
 }
 
 async function walkAway(mfBot: MineflayerBot, from: Vec3): Promise<boolean> {
