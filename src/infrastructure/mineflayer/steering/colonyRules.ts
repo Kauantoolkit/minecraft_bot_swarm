@@ -1,16 +1,13 @@
 import type { Bot as MineflayerBot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { landingOf } from '../../../domain/value-objects/BasePlan';
-import { HOSTILE_MOBS } from '../behaviors/constants';
 import { crossMoat } from '../behaviors/crossing';
 import { runtimeOf } from '../behaviors/navigation';
+import { priceOfMeeting, pursuersAround } from '../behaviors/threats';
 import { gatesNear, isBuiltGround, isBuried, isGateSpot, isKeptFree, isMoat, isNextToMoat } from '../sites';
 import { caveCheck } from '../surface';
 import type { Rules } from './Body';
 
-const MOB_RANGE = 8;
-/** Ticks of detour a cell is worth, right next to a monster. */
-const MOB_FEAR = 24;
 /** Around the base, not along the edge of the moat. */
 const EDGE_FEAR = 14;
 /** Brushing against one hurts, and the body is not always in the middle of the path. */
@@ -27,7 +24,6 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
   const isOverTheMoat = !!feet && isMoat(feet.offset(0, -1, 0));
   // The floor closed over it: the way out is through what the colony built, and the next builder mends that
   const isShutIn = !!feet && isBuried(feet);
-  const mobs = Object.values(mfBot.entities).filter(({ name }) => HOSTILE_MOBS.has(name ?? '')).map(({ position }) => position.clone());
   const cactus = mfBot.registry.blocksByName.cactus?.id;
   const at = new Vec3(0, 0, 0);
   return {
@@ -46,10 +42,6 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
     },
     penalty: (x, y, z) => {
       let fear = isNextToMoat(new Vec3(x, y, z)) ? EDGE_FEAR : 0;
-      for (const mob of mobs) {
-        const distance = Math.hypot(mob.x - x, mob.y - y, mob.z - z);
-        if (distance < MOB_RANGE) fear += MOB_FEAR * (1 - distance / MOB_RANGE);
-      }
       for (const [dx, dz] of SIDES) {
         if (mfBot.world.getBlockType(at.set(x + dx, y, z + dz)) === cactus) fear += CACTUS_FEAR;
       }
@@ -77,5 +69,8 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
       });
     },
     leap: (from, to) => crossMoat(mfBot, from, to),
+    // Whoever is fighting goes to them on purpose
+    pursuers: runtimeOf(mfBot).isFighting ? [] : pursuersAround(mfBot),
+    priceOf: meeting => priceOfMeeting(mfBot, meeting),
   };
 }

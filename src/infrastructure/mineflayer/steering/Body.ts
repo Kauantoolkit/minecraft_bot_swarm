@@ -1,4 +1,5 @@
 import type { Vec3 } from 'vec3';
+import type { Meeting, Pursuer } from './foresight';
 
 export interface Keys { forward: boolean; jump: boolean; sprint: boolean; sneak: boolean }
 
@@ -33,9 +34,14 @@ export interface Rules {
   /** Where one can jump to from here, over something that cannot be walked. */
   leapsFrom(x: number, y: number, z: number): Vec3[];
   leap(from: Vec3, to: Vec3): Promise<void>;
+  /** The monsters to keep in mind for a path. */
+  readonly pursuers: readonly Pursuer[];
+  /** Ticks it takes to fight a way through a meeting. Infinity when nobody should try. */
+  priceOf(meeting: Meeting): number;
 }
 
 export const NO_RULES: Rules = {
   mayBreak: () => true, mayPlace: () => true, mayEnter: () => true, penalty: () => 0,
   isPassage: () => false, leapsFrom: () => [], leap: async () => {},
+  pursuers: [], priceOf: () => Infinity,
 };

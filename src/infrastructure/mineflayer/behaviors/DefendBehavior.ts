@@ -111,6 +111,7 @@ export class DefendBehavior {
       state = next;
       threatId = mob?.id ?? null;
       runtime.inCombat = next !== 'idle' && !runtime.sheltered;
+      runtime.isFighting = next === 'attacking';
     };
 
     const backToIdle = (): void => {
@@ -305,7 +306,7 @@ export class DefendBehavior {
     };
 
     // The entity list is reset on death, so the fight has to be forgotten too
-    const onDeath = (): void => { state = 'idle'; stance = ''; threatId = null; runtime.inCombat = false; };
+    const onDeath = (): void => { state = 'idle'; stance = ''; threatId = null; runtime.inCombat = false; runtime.isFighting = false; };
 
     mfBot.on('physicsTick', tick);
     mfBot.on('death', onDeath);
@@ -323,6 +324,7 @@ export class DefendBehavior {
     delete meta.defendListener;
     delete meta._defendDeathListener;
     runtimeOf(mfBot).inCombat = false;
+    runtimeOf(mfBot).isFighting = false;
   }
 }
 

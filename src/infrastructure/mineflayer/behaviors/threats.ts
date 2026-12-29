@@ -1,0 +1,65 @@
+import { Bot as MineflayerBot } from 'mineflayer';
+import { Entity } from 'prismarine-entity';
+import type { Meeting, Pursuer } from '../steering/foresight';
+import { isMoat } from '../sites';
+import { AERIAL_MOBS, HOSTILE_MOBS, SHOOTERS } from './constants';
+import { hasWeapon } from './weapons';
+
+/** Monsters notice a player from about this far. */
+const NOTICE_RANGE = 35;
+const MAX_PURSUERS = 8;
+const SHOT = 15;
+const TICKS_PER_BLOCK = 8;
+/** Spiders, and baby zombies, which are half as tall. */
+const FAST_TICKS_PER_BLOCK = 5.8;
+const BABY_HEIGHT = 1.2;
+/** It blows up without touching anybody. */
+const CREEPER_REACH = 3;
+
+export const FLEE_HEALTH = 7;
+/** How many monsters one bot takes on with bare hands. It also beats two, but not without being hit. */
+const FISTS_AGAINST = 1;
+const SWORD_AGAINST = 2;
+const HURT_HEALTH = 14;
+/** To bring one down, from the first blow to the last. */
+const FIST_FIGHT_TICKS = 240;
+const SWORD_FIGHT_TICKS = 90;
+
+/** Everybody around that would come after the bot, seen or not: a wall hides them, and does not stop them from knowing the way. */
+export function pursuersAround(mfBot: MineflayerBot): Pursuer[] {
+  const own = mfBot.entity?.position;
+  if (!own) return [];
+  const distanceTo = (e: Entity) => e.position.distanceTo(own);
+  return Object.values(mfBot.entities)
+    .filter(e => HOSTILE_MOBS.has(e.name ?? '') && !AERIAL_MOBS.has(e.name ?? '') && e.isValid !== false && distanceTo(e) < NOTICE_RANGE)
+    // What the moat caught stays there
+    .filter(e => !isMoat(e.position.floored()))
+    .sort((a, b) => distanceTo(a) - distanceTo(b))
+    .slice(0, MAX_PURSUERS)
+    .map(pursuerFrom);
+}
+
+export function pursuerFrom(mob: Entity): Pursuer {
+  const name = mob.name ?? '';
+  const isFast = name.endsWith('spider') || (mob.height < BABY_HEIGHT && !name.endsWith('spider'));
+  return {
+    id: mob.id, name, at: mob.position.clone(),
+    ticksPerBlock: isFast ? FAST_TICKS_PER_BLOCK : TICKS_PER_BLOCK,
+    reach: name === 'creeper' ? CREEPER_REACH : 1,
+    shot: SHOOTERS.has(name) ? SHOT : 0,
+  };
+}
+
+/** How many of them at once a bot stands up to, as it is now. */
+export function standsUpTo(mfBot: MineflayerBot): number {
+  if (!hasWeapon(mfBot)) return FISTS_AGAINST;
+  return mfBot.health < HURT_HEALTH ? 1 : SWORD_AGAINST;
+}
+
+/** Ticks to fight a way through a meeting, or Infinity when it is not worth trying. */
+export function priceOfMeeting(mfBot: MineflayerBot, { mobs }: Meeting): number {
+  const isArmed = hasWeapon(mfBot);
+  const isHopeless = mfBot.health <= FLEE_HEALTH || mobs.length > standsUpTo(mfBot)
+    || mobs.some(({ name, shot }) => name === 'creeper' || (shot > 0 && !isArmed));
+  return isHopeless ? Infinity : mobs.length * (isArmed ? SWORD_FIGHT_TICKS : FIST_FIGHT_TICKS);
+}

@@ -1,5 +1,6 @@
 import { Vec3 } from 'vec3';
 import type { Destination } from './destinations';
+import type { Plug } from './foresight';
 import { Move, MoveKind, movesFrom } from './moves';
 import type { Terrain } from './Terrain';
 
@@ -12,7 +13,7 @@ interface Node {
   slot: number;
 }
 
-export interface Path { moves: Move[]; reaches: boolean }
+export interface Path { moves: Move[]; reaches: boolean; plug?: Plug }
 
 /** With a whole path not found yet, for how long it is worth going on looking. */
 const ENOUGH_MS = 500;
@@ -37,9 +38,13 @@ export class Search {
   private isPromising = false;
   result: Path | null | undefined;
 
-  /** `effort` multiplies the time it takes before settling for a path that does not get there. */
+  /**
+   * `effort` multiplies the time it takes before settling for a path that does not get there. With
+   * `greed` it goes straight at the target instead of making sure that there is nothing cheaper.
+   */
   constructor(
     private readonly terrain: Terrain, readonly start: Vec3, private readonly destination: Destination, private readonly effort = 1,
+    private readonly greed = 1,
   ) {
     this.origin = this.nodeAt(start.x, start.y, start.z)!;
     this.origin.cost = 0;
@@ -113,7 +118,7 @@ export class Search {
     const key = (dx * 2 * SPAN + dz) * HEIGHT + y + HEIGHT / 2;
     let node = this.nodes.get(key);
     if (!node) {
-      const left = this.destination.estimate(x, y, z);
+      const left = this.destination.estimate(x, y, z) * this.greed;
       node = { x, y, z, cost: Infinity, left, total: Infinity, kind: null, previous: null, slot: -1 };
       this.nodes.set(key, node);
     }

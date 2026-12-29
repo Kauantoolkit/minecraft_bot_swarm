@@ -1,6 +1,7 @@
 import { Vec3 } from 'vec3';
 import { Body, Keys, NO_RULES, Rules } from './Body';
 import type { Destination } from './destinations';
+import { Plug, playOut, plugFor } from './foresight';
 import { cellsToClear, cellToFill, costNow, Move } from './moves';
 import { Path, Search } from './Search';
 import { Terrain } from './Terrain';
@@ -20,6 +21,21 @@ const PLAN_AHEAD_TICKS = 150;
 const STUCK_TICKS = 1_200;
 const STUCK_PENALTY = 40;
 const MAX_SETBACKS = 4;
+/** Whole ways to compare when there are monsters on the first one, and how far around them to look for the next. */
+const DETOURS = [
+  { berth: 3, effort: 0.25, greed: 1 },
+  // Nothing open leads there: through the rock, where each block takes as long as eight of walking
+  { berth: 20, effort: 0.25, greed: 8 },
+  { berth: 8, effort: 0.25, greed: 8 },
+];
+/** For each cell where they can walk too. More than digging through stone. */
+const EXPOSED_COST = 60;
+/** At the end of a path that stops half way, for everybody who is behind to arrive. */
+const LINGER_TICKS = 200;
+/** Monsters do not wait for the bot to get there. */
+const REVIEW_TICKS = 30;
+const PLUG_BLOCKS = 2;
+const MAX_PLUG_TRIES = 4;
 
 /**
  * Takes a body to a destination. There is one path at a time, and it is only
@@ -44,6 +60,11 @@ export class Walker {
   private isRefreshing = false;
   private rules: Rules;
   canRun = true;
+  /** The best way so far, and what it costs with the fights on it. */
+  private draft: { path: Path; total: number } | null = null;
+  private avoided: Vec3[] = [];
+  private detours = 0;
+  private plugTries = 0;
   private readonly stuckAt = new Map<string, number>();
 
   constructor(
@@ -107,24 +128,87 @@ export class Walker {
       if (!from) return;
       this.isRefreshing = isRefreshing;
       this.isOutdated = false;
+      this.forgetDrafts();
       this.rules = this.rulesNow();
       this.search = new Search(this.terrain(), from, this.destination!, 2 ** this.setbacks); // each time it thinks harder
     }
     this.search.work(THINK_MS);
     const { result } = this.search;
     if (result === undefined) return;
-    this.search = null;
     if (!this.path || this.isRefreshing) {
+      const chosen = this.weigh(result);
+      if (chosen === undefined) return; // there may be a better way
       this.isRefreshing = false;
-      this.path = result;
+      this.search = null;
+      this.path = chosen;
+      this.plugTries = 0;
       this.index = 0;
       this.begin();
-    } else if (result) {
+      return;
+    }
+    this.search = null;
+    if (result) {
       this.path.moves.push(...result.moves);
       this.path.reaches = result.reaches;
     } else {
       this.path.reaches = true; // as far as anybody can get: at the end of it, it looks again
     }
+  }
+
+  /**
+   * Plays the way found out to the end, with the monsters coming after the bot.
+   * If they get to it, looks for another one away from them, and in the end takes
+   * the cheapest with its fights included. Undefined while it is still looking.
+   */
+  private weigh(path: Path | null): Path | null | undefined {
+    const { pursuers } = this.rules;
+    if (pursuers.length === 0) return path;
+    const start = this.search!.start;
+    if (path) {
+      const terrain = this.bareTerrain();
+      const ticksOf = (move: Move) => { const ticks = costNow(terrain, move); return ticks < Infinity ? ticks : move.cost; };
+      const { x, y, z } = path.moves[path.moves.length - 1]?.to ?? start;
+      const ticks = path.moves.reduce((sum, move) => sum + ticksOf(move), 0) + (path.reaches ? 0 : this.destination!.estimate(x, y, z));
+      const linger = path.reaches ? 0 : LINGER_TICKS;
+      const open = playOut(terrain, start, path.moves, ticksOf, pursuers, null, linger);
+      const plug = open && this.body.spareBlocks() >= PLUG_BLOCKS ? plugFor(terrain, path.moves) : null;
+      const closed = plug && playOut(terrain, start, path.moves, ticksOf, pursuers, plug, linger);
+      const priceOf = (met: typeof open) => (met ? this.rules.priceOf(met) : 0);
+      const isWorthClosing = !!plug && priceOf(closed) < priceOf(open);
+      const total = ticks + (isWorthClosing ? priceOf(closed) : priceOf(open));
+      if (total < (this.draft?.total ?? Infinity)) this.draft = { path: isWorthClosing ? { ...path, plug: plug! } : path, total };
+      if (!open) { // nobody on it, and every moment spent on looking for a better one they are closer
+        const { path: chosen } = this.draft!;
+        this.forgetDrafts();
+        return chosen;
+      }
+      this.avoided.push(open.at, ...open.trail.filter((_, i) => i % 3 === 0));
+    }
+    if (this.avoided.length > 0 && this.detours < DETOURS.length) {
+      const { berth, effort, greed } = DETOURS[this.detours++];
+      this.search = new Search(this.terrain(berth), start, this.destination!, effort, greed);
+      return undefined;
+    }
+    const chosen = this.draft?.path ?? null;
+    this.forgetDrafts();
+    return chosen;
+  }
+
+  private forgetDrafts(): void {
+    this.draft = null;
+    this.avoided = [];
+    this.detours = 0;
+  }
+
+  /** Whether somebody the bot cannot deal with gets to it on what is left of the path. */
+  private leadsIntoTrouble(feet: Vec3): boolean {
+    const { pursuers, priceOf } = this.rulesNow();
+    if (pursuers.length === 0) return false;
+    const terrain = this.bareTerrain();
+    const { plug } = this.path!;
+    const ahead = plug && plug.after >= this.index ? { ...plug, after: plug.after - this.index } : undefined;
+    const met = playOut(terrain, feet, this.ahead(), move => Math.min(costNow(terrain, move), move.cost), pursuers, ahead);
+    return !!met && priceOf(met) === Infinity;
   }
 
   private placeToPlanFrom(): Vec3 | null {
@@ -179,6 +263,8 @@ export class Walker {
     const { moves } = this.path!;
     const feet = this.feet();
     this.settle(feet);
+    if (this.isClosingBehind(feet)) return 'walking';
+    if (this.tickCount % REVIEW_TICKS === 0 && !this.search && this.leadsIntoTrouble(feet)) this.isOutdated = true;
     const move = moves[this.index];
     if (!move) return this.finish(feet);
 
@@ -193,6 +279,24 @@ export class Walker {
 
     this.take(move, terrain, feet);
     return 'walking';
+  }
+
+  /** Closes the way it dug, so that nobody comes in after it. */
+  private isClosingBehind(feet: Vec3): boolean {
+    const { plug, moves } = this.path!;
+    if (!plug || this.index !== plug.after + 1 || !feet.equals(moves[plug.after].to)) return false;
+    const terrain = this.terrain();
+    const cell = plug.cells.find(({ x, y, z }) => terrain.isOpen(x, y, z));
+    if (!cell || this.plugTries > MAX_PLUG_TRIES) return false;
+    const { x, z } = this.offsetTo(feet);
+    const isCentered = Math.hypot(x, z) < 0.2;
+    if (!isCentered) this.body.look(Math.atan2(-x, -z), 0);
+    this.body.press({ ...REST, forward: !isCentered });
+    const support = terrain.support(cell.x, cell.y, cell.z);
+    if (!isCentered || !support) return !!support;
+    this.plugTries++;
+    this.start(this.body.place(cell, new Vec3(...support)));
+    return true;
   }
 
   private finish(feet: Vec3): Progress {
@@ -320,13 +424,18 @@ export class Walker {
 
   // ─── Senses ────────────────────────────────────────────────────────────────
 
-  private terrain(): Terrain {
-    return new Terrain(this.body, this.Block, {
+  private terrain(berth = 0): Terrain {
+    const terrain: Terrain = new Terrain(this.body, this.Block, {
       ...this.rules,
       penalty: (x, y, z) => this.rules.penalty(x, y, z)
-        + ((this.stuckAt.get(`${x},${y},${z}`) ?? 0) > this.tickCount ? STUCK_PENALTY : 0),
+        + ((this.stuckAt.get(`${x},${y},${z}`) ?? 0) > this.tickCount ? STUCK_PENALTY : 0)
+        + (berth > 0 && isExposed(terrain, x, y, z) && this.avoided.some(at => Math.hypot(at.x - x, at.y - y, at.z - z) < berth) ? EXPOSED_COST : 0),
     });
+    return terrain;
   }
+
+  /** The world as it is, with no fear nor rules: for monsters, and for how long things really take. */
+  private bareTerrain(): Terrain { return new Terrain(this.body, this.Block, { ...this.rules, penalty: () => 0, isPassage: () => false }); }
 
   /** The cell the feet are in. On half a block it is the one above, as for the moves. */
   feet(): Vec3 {
@@ -344,6 +453,12 @@ export class Walker {
   private offsetTo(cell: Vec3): { x: number; z: number } {
     return { x: cell.x + 0.5 - this.body.position.x, z: cell.z + 0.5 - this.body.position.z };
   }
+}
+
+/** Where they walk too, or right next to it: only two blocks into the rock does the bot have a way of its own. */
+function isExposed(terrain: Terrain, x: number, y: number, z: number): boolean {
+  if (terrain.isOpen(x, y - 1, z) || terrain.isOpen(x, y + 2, z)) return true; // they fall in from above
+  return [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => terrain.isOpen(x + dx, y, z + dz) || terrain.isOpen(x + dx, y + 1, z + dz));
 }
 
 /** Cells the body goes through while it makes a move. */
