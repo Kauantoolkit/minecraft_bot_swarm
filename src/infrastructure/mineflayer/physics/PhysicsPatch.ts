@@ -133,7 +133,11 @@ function buildMovements(mfBot: MineflayerBot, avoidWater: boolean, scaffold = fa
   planner.getNeighbors = node => {
     const feet = new Vec3(node.x, node.y, node.z).floored();
     isAfloat = [0, -1].every(up => mfBot.blockAt(feet.offset(0, up, 0), false)?.name === 'water');
-    return getNeighbors(node).filter(({ x, y, z }) => !isInCave(new Vec3(x, y, z).floored()));
+    const isDown = isMoat(feet);
+    return getNeighbors(node).filter(({ x, y, z }) => {
+      const cell = new Vec3(x, y, z).floored();
+      return !isInCave(cell) && (isDown || !isMoat(cell));
+    });
   };
   // With no ground under the feet digging takes 5 times as long, which the pathfinder does not count
   const digger = movements as unknown as { safeOrBreak(block: Block, toBreak: Vec3[]): number };
