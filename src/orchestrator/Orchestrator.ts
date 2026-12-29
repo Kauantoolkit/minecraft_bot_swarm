@@ -72,6 +72,8 @@ const TORCH_COAL = 3; // to make them when there are none in the chests
 const ORE_TRIP = 128; // it is a long way down, so it stays as long as the bag allows
 /** Closer than this, there is time to get home at dusk. */
 const HOME_BEFORE_DARK = 48;
+const DOORSTEP = 24;
+const SHUT_OUT_MS = 60_000;
 const HOME_BY_STAIRS = 100;
 /** Already going somewhere safe, or busy with getting out of trouble. */
 const ON_THE_WAY: ReadonlySet<TaskDescriptor['type']> = new Set<TaskDescriptor['type']>(['travel', 'deposit', 'recover', 'break_free', 'chase']);
@@ -163,6 +165,8 @@ export class Orchestrator {
   private readonly fullChests = new Set<string>();
   private wasDark = false;
   private readonly mine = new Mine();
+  /** Bots that could not get into the base from right outside. */
+  private readonly shutOutUntil = new Map<string, number>();
   /** When to try again a chest somebody could not get to. It still belongs to the base. */
   private readonly retryChestAt = new Map<string, number>();
   /** Where bots died and left what they carried. */
@@ -245,6 +249,7 @@ export class Orchestrator {
         if (!isOnStairs || this.stopMine(this.baseOf(rec), Number(leak[1]))) return; // the rest of the mine is fine
       }
       if (rec) rec.failCount++;
+      if (rec && WALK_FAILED.test(error) && this.isShutOut(rec)) this.shutOutUntil.set(botId, Date.now() + SHUT_OUT_MS);
       // Whoever cannot get in, or down from a treetop, or used up its pickaxe or its blocks, says nothing about the work or about the chest: the others go on
       const isItsOwn = !!rec && (WORN_OUT.test(error) || (WALK_FAILED.test(error) && !this.isInside(rec)));
       if (rec && !isItsOwn) this.reportSetback(rec);
@@ -775,6 +780,8 @@ export class Orchestrator {
       const around = this.isAwayFrom(base, rec) && rec.position ? this.toBlockPos(rec.position) : home;
       return { id, type: 'wander', params: { home: around, radius: 48 } };
     }
+    const wayIn = this.wayInTask(rec, id, base);
+    if (wayIn) return wayIn;
     const gear = this.gearTask(rec, id, base);
     if (gear) return gear;
     const recovery = this.recoverTask(rec, id);
@@ -1037,6 +1044,21 @@ export class Orchestrator {
       return task;
     }
     return null;
+  }
+
+  /** Outside, but so close that it is the entrance that is wrong and not the way there. */
+  private isShutOut(rec: BotRecord): boolean {
+    const { center } = this.baseOf(rec);
+    return !!rec.position && !this.isInside(rec) && Math.abs(rec.position.y - center.y) < DEEP && flatDistance(rec.position, center) <= DOORSTEP;
+  }
+
+  /**
+   * Whoever cannot get in mends the moat and the ground around it. Everything
+   * else goes through the chests, on the other side, and it would never end.
+   */
+  private wayInTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
+    if ((this.shutOutUntil.get(rec.botId) ?? 0) < Date.now() || !this.seen?.work.moat || !this.isShutOut(rec)) return null;
+    return { id, type: 'build', params: { site: this.siteOf(base), stages: ['moat'], supplies: [], makes: [], isIndoors: false } };
   }
 
   private hasFurnace(): boolean { return !!this.seen?.furnaces.length; }

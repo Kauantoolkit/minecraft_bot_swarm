@@ -49,6 +49,8 @@ const YARD = 5;
 const WALL = 6;
 const BANK = 9;
 const LEDGE = -4;
+/** Which way a ladder faces, away from its wall. */
+const OUTWARD: Record<string, Vec3> = { east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0), south: new Vec3(0, 0, 1), north: new Vec3(0, 0, -1) };
 const FALLING = /^(sand|red_sand|gravel)$/;
 /** Any wood will do. */
 const kindOf = (name: string) => name.replace(/^\w+_(fence_gate|trapdoor)$/, '$1');
@@ -85,6 +87,11 @@ export class Blueprint {
       const at = new Vec3(x + ox, y + oy, z + oz);
       const properties = Object.fromEntries((inside ?? '').split(',').filter(Boolean).map(pair => pair.split('=')));
       this.cells.set(keyOf(at), { at, name, properties, stage: stageOf(at, name) });
+    }
+    // What a ladder hangs from comes with it, or after an explosion there is nothing to put it on
+    for (const { at, name, properties } of [...this.cells.values()]) {
+      const support = name === 'ladder' && this.cells.get(keyOf(at.minus(OUTWARD[properties.facing])));
+      if (support) support.stage = 'ladders';
     }
     this.parts = [...this.cells.values()];
     this.lowest = Math.min(...this.parts.map(({ at }) => at.y));

@@ -4,7 +4,7 @@ import * as path from 'path';
 import { gzipSync } from 'zlib';
 import { Vec3 } from 'vec3';
 import {
-  chestSpots, furnaceSpots, gateSpots, isStairCell, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+  chestSpots, furnaceSpots, gateSpots, isEntrance, isStairCell, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
 import { killRoom, killWindow, springSpot } from '../src/domain/value-objects/Waterworks';
 
@@ -26,6 +26,8 @@ for (let x = -EDGE; x <= EDGE; x++) {
     const radius = Math.max(Math.abs(x), Math.abs(z));
     if (radius <= BANK) for (let y = 0; y < HIGHEST; y++) set(x, y, z, radius === WALL && y < WALL_HEIGHT ? STONE : 'air');
     if (radius > BANK) for (const y of [-1, -2]) set(x, y, z, 'dirt');
+    // Room for the run before the jump, also with a hill right behind the moat
+    if (radius > BANK) for (let y = 0; y < HIGHEST; y++) if (isEntrance({ center: O }, new Vec3(x, y, z))) set(x, y, z, 'air');
     if (radius === BANK) for (let y = -1; y >= LEDGE_FLOOR; y--) set(x, y, z, STONE);
     if (radius === LEDGE) {
       for (let y = -1; y > LEDGE_FLOOR; y--) set(x, y, z, 'air');

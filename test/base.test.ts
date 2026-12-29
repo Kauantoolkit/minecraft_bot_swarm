@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vec3 } from 'vec3';
 import {
-  chestSpots, furnaceSpots, gateSpots, isInMoat, isInsideWall, isStairCell, mineLength, mineLevels, mineStep, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+  chestSpots, furnaceSpots, gateSpots, isInMoat, landingOf, isInsideWall, isStairCell, mineLength, mineLevels, mineStep, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
 import { basePlan, judge, materialFor, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
 import { springSpot } from '../src/domain/value-objects/Waterworks';
@@ -260,4 +260,19 @@ test('a yard on rock is filled with what comes out of the moat', () => {
   const work = { yard: { cells: 43, items: { dirt: 43 } }, moat: { cells: 800, items: {} } };
   assert.equal(build('yard', context([], work)), null);
   assert.deepEqual(build('yard', context([], work, [{ name: 'wooden_pickaxe', count: 1 }]))?.stages, ['yard', 'moat']);
+});
+
+test('a ladder comes with the wall it hangs from', () => {
+  for (const { cell, support } of moatLadders(O)) {
+    assert.equal(plan.wantedAt(cell)?.stage, 'ladders');
+    assert.equal(plan.wantedAt(support)?.stage, 'ladders');
+  }
+});
+
+test('there is room to run before the jump over the moat', () => {
+  for (const gate of gateSpots(O)) {
+    const landing = landingOf(gate);
+    for (const [out, up] of [[0, 0], [1, 0], [2, 0], [1, 1], [2, 1]]) assert.equal(plan.wantedAt(landing.offset(out, up, 0))?.name, 'air');
+    assert.ok(plan.isSolidAt(landing.offset(1, -1, 0)));
+  }
 });
