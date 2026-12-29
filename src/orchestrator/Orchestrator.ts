@@ -48,6 +48,8 @@ const WOOD_TRIP = 16;
 /** By hand it is slow, and everybody waits for the first tools. */
 const FIRST_WOOD_TRIP = 8;
 const FAR_WOOD = 64; // logs worth a walk to another biome
+/** Further from the base than this, the trees that are close to the bot are not close to the base. */
+const WOOD_RANGE = 48;
 /** Errors that mean the trees around are gone, or never were there. */
 const NO_WOOD = [NO_TREES, 'No wood nearby', 'Could not get enough wood'];
 const SCOUT_TURN = Math.PI * 0.4;
@@ -272,7 +274,10 @@ export class Orchestrator {
 
     adapter.on('site_found', (botId: string, center: SerializedVec3) => {
       const rec = this.state.bots.get(botId);
-      if (rec) this.colony.plan(this.baseOf(rec), center);
+      if (!rec) return;
+      const base = this.baseOf(rec);
+      this.colony.plan(base, center);
+      this.callBackWoodcutters(base);
     });
 
     adapter.on('died', (botId: string, at: SerializedVec3) => {
@@ -1012,6 +1017,15 @@ export class Orchestrator {
     }
   }
 
+  /** They left before the place was known. With little cut so far, it is quicker to start again next to the base. */
+  private callBackWoodcutters(base: Base): void {
+    for (const rec of this.membersOf(base)) {
+      if (rec.taskStatus !== 'running' || this.activeTasks.get(rec.botId)?.type !== 'collect_wood') continue;
+      const isFar = !!rec.position && flatDistance(rec.position, base.center) > WOOD_RANGE;
+      if (isFar && countWhere(rec.inventory, isLog) < FIRST_WOOD_TRIP / 2) this.adapter.cancelTask(rec.botId);
+    }
+  }
+
   /** Somebody found trees: a colony that has nothing yet settles there, and the others stop looking. */
   private reviewForest(base: Base, at: SerializedVec3): void {
     const known = this.forests.get(base.label);
@@ -1147,7 +1161,9 @@ export class Orchestrator {
       const isFar = forest && flatDistance(forest, base.center) > HOME_RANGE;
       // Those who were looking on the other side come to where it was found
       const isBotFar = forest && rec.position && flatDistance(forest, rec.position) > HOME_RANGE;
-      return { id, type: 'collect_wood', params: { count: isFar ? FAR_WOOD : base.built?.includes('furnace') ? WOOD_TRIP : FIRST_WOOD_TRIP, forest: isFar || isBotFar ? forest : undefined } };
+      const isOutOfRange = base.isPlanned && rec.position && flatDistance(rec.position, base.center) > WOOD_RANGE;
+      const start = isFar || isBotFar ? forest : isOutOfRange ? base.center : undefined;
+      return { id, type: 'collect_wood', params: { count: isFar ? FAR_WOOD : base.built?.includes('furnace') ? WOOD_TRIP : FIRST_WOOD_TRIP, forest: start } };
     }
     if (key === 'ore') return this.mineTask(rec, id, base, ORE_TRIP);
     // On a long trip the chest stays empty, and the others go on waiting for their tools
