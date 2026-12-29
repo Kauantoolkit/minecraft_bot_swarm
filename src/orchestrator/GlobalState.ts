@@ -1,18 +1,9 @@
-import type { BotSnapshot, TaskStatus, SerializedVec3 } from '../ipc/messages';
-
-export type Role =
-  | 'miner'
-  | 'hauler'
-  | 'builder'
-  | 'farmer'
-  | 'settler'            // main base: whatever it needs next
-  | 'unassigned';
+import type { BotSnapshot, SerializedVec3 } from '../ipc/messages';
 
 /** Full view of a single bot maintained by the Orchestrator. */
 export interface BotRecord extends BotSnapshot {
-  role: Role;
   base: string | null;  // label of the base it lives in
-  failCount: number;    // consecutive task failures — used for role rebalancing
+  failCount: number;    // consecutive task failures
   lastTaskAt: number;   // epoch ms
 }
 
@@ -31,13 +22,7 @@ export function createGlobalState(): GlobalState {
   };
 }
 
-/** Merge a fresh BotSnapshot into an existing BotRecord, preserving role/failCount. */
+/** Merge a fresh BotSnapshot into an existing BotRecord. */
 export function applySnapshot(record: BotRecord, snap: BotSnapshot): void {
-  // Preserve orchestrator-owned fields — the worker always sends role:'unassigned'
-  // and Object.assign would overwrite the role the orchestrator just assigned.
-  const { role, failCount, lastTaskAt } = record;
   Object.assign(record, snap);
-  record.role        = role;
-  record.failCount   = failCount;
-  record.lastTaskAt  = lastTaskAt;
 }

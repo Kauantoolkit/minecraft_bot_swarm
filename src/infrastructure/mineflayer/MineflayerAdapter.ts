@@ -1,7 +1,7 @@
 import mineflayer, { Bot as MineflayerBot } from 'mineflayer';
 import { stayOutdoors } from './surface';
 import type { BotView } from '../web/BotView';
-import type { Cargo, FurnaceLoad, Supply } from '../../ipc/messages';
+import type { FurnaceLoad, Supply } from '../../ipc/messages';
 import { Bot } from '../../domain/entities/Bot';
 import { BotState } from '../../domain/value-objects/BotState';
 import { ConnectionOptions } from '../network/NetworkProvider';
@@ -474,10 +474,6 @@ export class MineflayerAdapter implements IBotAdapter {
     return this.storageBehavior.withdrawFood(domainBot, chestPos, count);
   }
 
-  loadCargo(domainBot: Bot, chestPos: Vec3, cargo: Cargo): Promise<number> {
-    return this.storageBehavior.loadCargo(domainBot, chestPos, cargo);
-  }
-
   hunt(domainBot: Bot, count: number, grounds: Vec3): Promise<void> {
     return this.survivalBehavior.hunt(domainBot, count, grounds);
   }
@@ -494,10 +490,6 @@ export class MineflayerAdapter implements IBotAdapter {
 
   wander(domainBot: Bot, home: Vec3, radius: number): Promise<void> {
     return this.survivalBehavior.wander(domainBot, home, radius);
-  }
-
-  packChest(domainBot: Bot): Promise<void> {
-    return this.survivalBehavior.packChest(domainBot);
   }
 
   travelTo(domainBot: Bot, destination: Vec3, radius: number): Promise<void> {

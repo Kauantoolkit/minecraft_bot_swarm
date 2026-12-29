@@ -1,7 +1,7 @@
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { Bot } from '../domain/entities/Bot';
 import { type BaseSite, YARD_RADIUS } from '../domain/value-objects/BasePlan';
-import { NO_TREES, NOTHING_TO_CARRY, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
+import { NO_TREES, SerializedSite, Supply, TaskDescriptor, TaskStatus, SerializedVec3 } from '../ipc/messages';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 
@@ -175,11 +175,6 @@ export class TaskRunner {
         await this.adapter.travelTo(this.bot, toVec3(d.params.destination), d.params.radius);
         break;
 
-      case 'pack_chest':
-        await this.collectSupplies(d.params.supplies);
-        await this.adapter.packChest(this.bot);
-        break;
-
       case 'mine': {
         const { blockName, count, chestPos } = d.params;
         await this.adapter.collect(this.bot, blockName, count, chestPos && toVec3(chestPos));
@@ -313,17 +308,6 @@ export class TaskRunner {
         await this.adapter.depositAll(this.bot, toVec3(d.params.chestPos));
         break;
 
-      case 'haul': {
-        const { cargo, required } = d.params;
-        const [pickup, dropoff] = [toVec3(d.params.pickup), toVec3(d.params.dropoff)];
-        await this.approach(pickup);
-        const loaded = await this.adapter.loadCargo(this.bot, pickup, cargo);
-        if (loaded === 0 && required) throw new Error(NOTHING_TO_CARRY);
-        await this.approach(dropoff);
-        await this.adapter.depositAll(this.bot, dropoff);
-        break;
-      }
-
       case 'guard': {
         const { x, y, z, radius } = d.params;
         this.adapter.guard(this.bot, x, y, z, radius, []);
@@ -353,7 +337,7 @@ export class TaskRunner {
     }
   }
 
-  /** Chests of other bases are too far for a single path. */
+  /** A chest can be too far for a single path. */
   private async approach(chest: Vec3): Promise<void> {
     const { entity } = this.bot.handle as { entity: { position: Vec3 } };
     const isFarBelow = chest.y - entity.position.y > SINGLE_PATH_RANGE / 4;

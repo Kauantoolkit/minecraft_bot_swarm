@@ -451,7 +451,7 @@ export class CommandListener {
         const [x, z] = args.map(Number);
         if (args.length !== 2 || !Number.isInteger(x) || !Number.isInteger(z)) { console.log('Usage: base <x> <z>'); break; }
         const result = this.onBaseChosen?.({ x, z });
-        console.log(result === 'taken' ? `Too close to another base: (${x}, ${z})` : `The ${result} base goes at (${x}, ${z})`);
+        console.log(result === 'taken' ? 'The base already stands, and does not move' : `The base goes at (${x}, ${z})`);
         break;
       }
 

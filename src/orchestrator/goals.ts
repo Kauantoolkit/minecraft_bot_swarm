@@ -18,8 +18,6 @@ export interface BaseStatus {
   ironPickaxes: number;
   /** Ingots it still takes for everybody to have armor and sword. */
   ingotsToOutfit: number;
-  /** The founders of an outpost bring theirs, and never make a table there. */
-  bringsChest: boolean;
   chests: number;
   freeSlots: number;
   built: ReadonlySet<string>;
@@ -67,7 +65,7 @@ export function goalsOf(base: BaseStatus): Goal[] {
   if (base.chests === 0) {
     // The table goes first, and the chest is made on it
     want('table', 1, built.has('yard') && !built.has('table'));
-    want('chest', 1, built.has('yard') && (built.has('table') || base.bringsChest));
+    want('chest', 1, built.has('yard') && built.has('table'));
     want('wood', members, true);
     return goals;
   }

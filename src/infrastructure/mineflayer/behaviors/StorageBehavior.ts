@@ -6,10 +6,9 @@ import type { Block } from 'prismarine-block';
 import { countWhere, isEdible, surplusOf } from '../../../domain/value-objects/CarryPolicy';
 import { createMovements } from '../physics/PhysicsPatch';
 import { goTo } from './navigation';
-import type { Cargo, ItemSummary, Supply } from '../../../ipc/messages';
+import type { ItemSummary, Supply } from '../../../ipc/messages';
 
 /** Food is scarce, so a load never empties the chest of a big group. */
-const CARGO_SIZE: Record<Cargo, number> = { food: 24, materials: 256 };
 
 /** Minimum empty inventory slots before the bot considers itself "full". */
 export const INVENTORY_FULL_THRESHOLD = 5;
@@ -158,14 +157,6 @@ export class StorageBehavior {
   async withdrawFood(domainBot: Bot, chestPos: Vec3, count: number): Promise<number> {
     const taken = await this.withdrawWhere(domainBot, chestPos, isEdible, count);
     if (taken > 0) console.log(`[Storage] ${domainBot.username}: took ${taken} food`);
-    return taken;
-  }
-
-  /** Fills up with what another base needs. Returns how many items it got. */
-  async loadCargo(domainBot: Bot, chestPos: Vec3, cargo: Cargo): Promise<number> {
-    const wanted = (name: string) => isEdible(name) === (cargo === 'food');
-    const taken = await this.withdrawWhere(domainBot, chestPos, wanted, CARGO_SIZE[cargo]);
-    console.log(`[Storage] ${domainBot.username}: loaded ${taken} ${cargo}`);
     return taken;
   }
 

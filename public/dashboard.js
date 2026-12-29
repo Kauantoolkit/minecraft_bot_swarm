@@ -10,12 +10,10 @@ const TASKS = {
   shelter: 'Procurando onde passar a noite',
   wander: 'Explorando por perto',
   travel: 'Em viagem',
-  pack_chest: 'Preparando a mudança',
   mine: 'Minerando',
   dig_mine: 'Cavando a escada da mina',
   collect_wood: 'Cortando madeira',
   deposit: 'Guardando no baú',
-  haul: 'Levando carga entre bases',
   survey: 'Escolhendo o lugar da base',
   level_yard: 'Aplanando o pátio',
   dig_moat: 'Cavando a vala',
@@ -110,13 +108,6 @@ const place = position => `${Math.floor(position.x)}, ${Math.floor(position.z)}`
 
 // ── Colony ──────────────────────────────────────────────────────────────────
 
-const TRADES = { food: 'comida', stone: 'pedra', wood: 'madeira' };
-
-function baseTitle({ label, trade }) {
-  if (!trade) return 'Principal';
-  return `Posto ${label.replace(/^outpost-/, '')}, ${TRADES[trade]}`;
-}
-
 function showClock({ timeOfDay, bots }) {
   const online = bots.filter(bot => bot.connected).length;
   const count = `${online} de ${bots.length} bots`;
@@ -153,7 +144,7 @@ function updateBase(section, base) {
   let growth = '';
   if (missing > 0) growth = `. ${missing === 1 ? 'Falta 1 entrega' : `Faltam ${missing} entregas`} para mais um bot`;
   if (missing === 0) growth = '. Bot novo a caminho';
-  setText(summary, base.reached ? `${people}, ${chests}${growth}` : 'Grupo a caminho para fundar');
+  setText(summary, `${people}, ${chests}${growth}`);
   syncList(list, base.bots, bot => bot.id, createBot, updateBot);
 }
 
@@ -296,7 +287,7 @@ function show(colony) {
   const bots = [...colony.bots].sort((a, b) => a.username.localeCompare(b.username, undefined, { numeric: true }));
   const bases = colony.bases.map((base, index) => ({
     ...base,
-    title: baseTitle(base),
+    title: 'Base',
     color: DYES[index % DYES.length],
     bots: bots.filter(bot => bot.base === base.label),
   }));
@@ -403,8 +394,7 @@ $('mark').addEventListener('submit', async event => {
 
 const PLACED = {
   first: 'Combinado: a base vai ser em',
-  next: 'Combinado: a próxima base vai ser em',
-  taken: 'Já tem uma base perto demais de',
+  taken: 'A base já está de pé e não muda para',
 };
 
 $('place').addEventListener('submit', async event => {

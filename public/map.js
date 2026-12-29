@@ -190,7 +190,6 @@ export class ColonyMap {
     this.drawGround(toScreen, width, height);
     const target = this.scene.targets.find(({ name }) => name === this.scene.hunt?.target);
     if (target) this.drawHunt(toScreen(this.positionOf(target.key, now)), toScreen, now);
-    this.drawRoutes(toScreen);
     for (const base of this.scene.bases) {
       for (const chest of base.chests) this.drawChest(toScreen(chest));
       this.drawBanner(toScreen(base.center), base);
@@ -213,25 +212,6 @@ export class ColonyMap {
       if (this.scene.night) {
         context.fillStyle = 'rgba(12, 20, 58, .48)';
         context.fillRect(x, y, Math.round(to.x) - x, Math.round(to.y) - y);
-      }
-    }
-  }
-
-  /** What links each inhabited outpost to the main base. */
-  drawRoutes(toScreen) {
-    const { context } = this;
-    const [main, ...outposts] = this.scene.bases;
-    if (!main) return;
-    const from = toScreen(main.center);
-    for (const outpost of outposts.filter(base => base.reached && base.members.length)) {
-      const to = toScreen(outpost.center);
-      for (const [color, thickness] of [[INK, 6], [outpost.color, 3]]) {
-        context.strokeStyle = color;
-        context.lineWidth = thickness;
-        context.beginPath();
-        context.moveTo(from.x, from.y);
-        context.lineTo(to.x, to.y);
-        context.stroke();
       }
     }
   }
@@ -275,9 +255,7 @@ export class ColonyMap {
     context.lineTo(x - 9, y - 6);
     context.closePath();
     context.fillStyle = base.color;
-    context.globalAlpha = base.reached ? 1 : 0.55;
     context.fill();
-    context.globalAlpha = 1;
     context.strokeStyle = INK;
     context.lineWidth = 2;
     context.stroke();

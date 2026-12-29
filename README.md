@@ -1,6 +1,6 @@
 # Minecraft Bot Swarm
 
-Uma colônia de bots de Minecraft que se vira sozinha. Eles entram num mundo novo sem nada, fazem ferramentas, procuram comida, passam a noite abrigados, recebem bots novos, fundam postos ligados à base principal e caçam em grupo um jogador marcado pelo nome.
+Uma colônia de bots de Minecraft que se vira sozinha. Eles entram num mundo novo sem nada, fazem ferramentas, procuram comida, passam a noite abrigados, recebem bots novos e caçam em grupo um jogador marcado pelo nome.
 
 ![Painel da colônia: quatro bots atacam o jogador marcado, com as duas bases no mapa](docs/painel.png)
 
@@ -12,8 +12,7 @@ Feito em TypeScript sobre Mineflayer. O Minecraft é o ambiente de teste; o assu
 - **Evolui por etapas.** Os bots escolhem um lugar, aplanam o pátio e seguem a ordem: baú, madeira, mesa, pedra, fornalha, tochas, carne assada, vala, muro e ferro. A colônia sabe o que há em cada baú e só pede o que a próxima etapa usa. A mina é uma escada única que começa dentro da base e, no fundo, se abre em galerias, com tochas pelo caminho; ninguém cava o que foi construído. A pedra que não vai ser usada fica lá embaixo, para não encher os baús.
 - **Se fecha.** Em volta da base vai uma vala de 2 blocos de largura por 3 de fundo e um muro de 3 de altura, com um portão que abre para quem passa e fecha atrás do último. Não há ponte: os bots entram e saem correndo e pulando a vala, o que os monstros não fazem. Três alçapões abertos de cada lado enganam os monstros, que pisam neles e caem; de manhã um bot mata da borda o que sobrou lá embaixo. Para o bot que cair há uma escada em cada lado, na parede de fora: ele sobe, dá a volta e entra pulando. Um telhado de laje cobre o pátio por causa dos phantoms, que aparecem porque ninguém dorme. À noite quem está perto volta para dentro e segue trabalhando na mina, na fornalha e na bancada; quem está longe se enterra num abrigo. De manhã alguém confere o muro.
 - **Se arma.** O ferro vira primeiro duas picaretas e depois espada e armadura completa, quatro bots de cada vez.
-- **Cresce.** Com a base iluminada e comida guardada, a cada 4 entregas no baú da principal um bot novo entra na colônia, até o total de `MAX_BOTS`. Ele vai morar na principal ou no posto com menos gente; nenhuma base tem tamanho máximo.
-- **Se espalha em rede.** Com o muro fechado, a primeira picareta de ferro e gente sobrando na principal, três bots partem de manhã com um baú na bagagem e fundam um posto a uns 160 blocos. Cada posto tem uma função só: comida, pedra ou madeira. Um dos moradores leva a produção para a principal e volta com comida. Quem passa fome busca nos baús das outras bases.
+- **Cresce.** Com a base iluminada e comida guardada, a cada 4 entregas nos baús um bot novo entra na colônia, até o total de `MAX_BOTS`. Todos moram na mesma base, e é dela que saem atrás de comida e madeira.
 - **Caça em grupo.** Quem vê o jogador marcado avisa os outros. De dois a quatro bots cercam, esperam a ordem e atacam juntos. Bot ferido recua, e a caça é cancelada quando sobram poucos, quando o alvo some ou quando anoitece.
 - **Aceita ordens.** Pelo painel, pelo terminal ou pelo chat do jogo, para um bot, um grupo ou todos. Veja [COMMANDS.md](COMMANDS.md).
 
@@ -27,7 +26,7 @@ Feito em TypeScript sobre Mineflayer. O Minecraft é o ambiente de teste; o assu
 
 ```
 src/
-  orchestrator/     decide: próxima etapa (goals), estoque dos baús (Stock), bases (Colony), caça (Manhunt)
+  orchestrator/     decide: próxima etapa (goals), estoque dos baús (Stock), a base (Colony), caça (Manhunt)
   worker/           a thread de cada bot e a ponte de mensagens com ela
   tasks/            executa uma tarefa por vez, com cancelamento
   infrastructure/
@@ -75,7 +74,7 @@ npm start
 
 Num servidor vanilla 1.21.1 local:
 
-- Num mundo novo, numa planície com poucas árvores, 6 bots passaram sozinhos por todas as etapas: pátio, baú, mesa, fornalha, tochas, carne assada, 7 barras de ferro, um balde e a primeira picareta de ferro. A colônia chegou a 9 bots, que passaram a noite abrigados, e de manhã três saíram para fundar um posto. O programa foi reiniciado algumas vezes para correções, com o relógio do jogo voltando para a manhã; não foi uma rodada contínua. Com 9 bots, ele ocupou cerca de 2 GB de memória.
+- Num mundo novo, numa planície com poucas árvores, 6 bots passaram sozinhos por todas as etapas: pátio, baú, mesa, fornalha, tochas, carne assada, 7 barras de ferro, um balde e a primeira picareta de ferro. A colônia chegou a 9 bots, que passaram a noite abrigados. O programa foi reiniciado algumas vezes para correções, com o relógio do jogo voltando para a manhã; não foi uma rodada contínua. Com 9 bots, ele ocupou cerca de 2 GB de memória.
 - Em outra rodada, esta contínua, de 27 minutos num mundo novo de montanha, 6 bots montaram a base com fornalha e tochas, assaram carne, atravessaram a noite e viraram 8, sem reinício e sem mortes. O primeiro minério de ferro só apareceu perto do fim.
 - Num teste de caça com os bots já equipados, quatro derrubaram um jogador simulado que revidava, sem baixas, e outro que fugia, em cerca de dois minutos. Contra um com armadura de ferro e espada de diamante, venceram, mas perderam dois bots.
 - Seis bots escavaram juntos um bloco de 5 × 2 × 8, e a contagem no servidor deu os 80 lugares vazios.
@@ -86,7 +85,6 @@ Num servidor vanilla 1.21.1 local:
 - Não há testes automatizados: as verificações acima foram feitas rodando.
 - A evolução para na armadura e nas ferramentas de ferro. A colônia não planta e não cria animais.
 - A vala e o muro seguram monstros, não jogadores: quem pular a vala abre o portão e os baús. Não há guarda à noite.
-- A principal precisa de pelo menos 6 bots, do muro fechado e de uma picareta de ferro para fundar o primeiro posto, e de mais um bot a cada posto que já existe.
 - Em montanha, com os bots espalhados pela mina, a caça pode não se juntar: num teste, o alvo passou quase três minutos sem ser atingido.
 - Onde há pouca árvore, um bot sem ferramentas pode passar vários minutos procurando madeira.
 - A visão em 3D é simplificada: não mostra armadura, item na mão nem a luz da noite. De fora, a câmera pode começar dentro da terra se o bot estiver numa mina. O pacote dela ocupa uns 300 MB em `node_modules`.

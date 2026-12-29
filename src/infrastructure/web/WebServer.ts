@@ -136,7 +136,6 @@ export class WebServer {
       id,
       username: rec.username,
       connected: rec.connected,
-      role: rec.role,
       base: rec.base,
       task: rec.taskStatus === 'running' ? orchestrator.taskOf(id) : null,
       mode: rec.mode,

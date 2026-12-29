@@ -103,7 +103,6 @@ function snapshot(): BotSnapshot {
     position: pos ? { x: pos.x, y: pos.y, z: pos.z } : null,
     inventory,
     mode: adapter.getMode(domainBot),
-    role: 'unassigned',
     currentTaskId: tasks.currentTaskId,
     taskStatus: tasks.status,
     connected: domainBot.isOnline(),

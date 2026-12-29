@@ -124,14 +124,6 @@ export class SurvivalBehavior {
     console.log(`[Survival] ${domainBot.username}: replaced its pickaxe`);
   }
 
-  /** Makes sure the bot carries a chest. */
-  async packChest(domainBot: Bot): Promise<void> {
-    const mfBot = this.require(domainBot);
-    if (this.count(mfBot, 'chest') > 0) return;
-    await this.ensurePlanks(domainBot, PLANKS.chest + this.planksForTable(mfBot));
-    await this.crafting.craft(domainBot, 'chest', 1);
-  }
-
   /** Makes something the base needs, with its sticks, planks and table if they are missing. */
   async make(domainBot: Bot, itemName: string, count: number): Promise<void> {
     const mfBot = this.require(domainBot);

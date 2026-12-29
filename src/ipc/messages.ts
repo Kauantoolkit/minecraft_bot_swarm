@@ -31,7 +31,6 @@ export interface BotSnapshot {
   position: SerializedVec3 | null;
   inventory: ItemSummary[];
   mode: string;
-  role: string;
   currentTaskId: string | null;
   taskStatus: TaskStatus;
   connected: boolean;
@@ -55,10 +54,6 @@ export interface BotWorkerData {
 
 // ── Task descriptors (serialisable across thread boundary) ────────────────────
 
-/** What goes from the chest of one base to the chest of another. */
-export type Cargo = 'food' | 'materials';
-/** Why a haul failed when the chest had none of the cargo. */
-export const NOTHING_TO_CARRY = 'Nothing to carry';
 /** Night, and no land in sight to dig a shelter in. */
 export const AT_SEA = 'Only water around here';
 /** Not a single tree in sight. */
@@ -102,7 +97,6 @@ export type TaskDescriptor =
   | { id: string; type: 'break_free';   params: Record<string, never> }
   | { id: string; type: 'wander';      params: { home: SerializedVec3; radius: number } }
   | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
-  | { id: string; type: 'pack_chest';   params: { supplies: Supply[] } }
   | { id: string; type: 'mine';         params: { blockName: string; count: number; chestPos?: SerializedVec3 } }
   | { id: string; type: 'dig_mine';     params: { site: SerializedSite; /** Which side of the staircase. */ lane: number; count: number; /** Coal and wood for torches. */ supplies: Supply[] } }
   | { id: string; type: 'raise_roof';   params: { site: SerializedSite; supplies: Supply[] } }
@@ -122,7 +116,6 @@ export type TaskDescriptor =
   | { id: string; type: 'recover';      params: { at: SerializedVec3 } }
   | { id: string; type: 'collect_wood'; params: { count: number; chestPos?: SerializedVec3; /** Where the colony last found trees. */ forest?: SerializedVec3 } }
   | { id: string; type: 'deposit';      params: { chestPos: SerializedVec3 } }
-  | { id: string; type: 'haul';         params: { pickup: SerializedVec3; dropoff: SerializedVec3; cargo: Cargo; /** Fail instead of walking with nothing. */ required: boolean } }
   | { id: string; type: 'guard';      params: { x: number; y: number; z: number; radius: number } }
   | { id: string; type: 'farm';         params: { centerX: number; centerZ: number; radius: number } }
   | { id: string; type: 'explore';      params: { direction: 'north' | 'south' | 'east' | 'west' | 'auto' } }
