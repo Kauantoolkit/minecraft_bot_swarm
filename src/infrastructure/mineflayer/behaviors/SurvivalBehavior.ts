@@ -4,6 +4,7 @@ import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { countFood, countWhere, isLog } from '../../../domain/value-objects/CarryPolicy';
 import { isKeptFree, isWayIn, siteNear } from '../sites';
+import { planksForSticks, recipeOf } from '../../../domain/value-objects/Recipes';
 import { isNight } from '../../../domain/value-objects/DayCycle';
 import { AT_SEA } from '../../../ipc/messages';
 import { MetaStore } from '../BotMeta';
@@ -46,16 +47,6 @@ const FAR_SIGHT = 128;
 const CLOSE_TO_WOOD = 24;
 const SPARE_STICKS = 4; // two more pickaxes along the way
 const PICKAXE_RETRY_MS = 30_000;
-const STICKS: Record<string, number> = { iron_pickaxe: 2, iron_sword: 1 };
-const TORCHES_PER_STICK = 4;
-const LADDERS_AT_ONCE = 3;
-const LADDER_STICKS = 7;
-const PLANKS: Record<string, number> = { chest: 8, crafting_table: 4 };
-const GATE = /^(.+)_fence_gate$/;
-const GATE_STICKS = 4;
-const GATE_PLANKS = 2;
-const TRAPDOOR = /^(.+)_trapdoor$/;
-const TRAPDOOR_PLANKS = 3;
 const NEEDS_NO_TABLE = new Set(['torch', 'crafting_table']);
 
 const planksOf = (log: string) => log.replace('stripped_', '').replace(/_(log|stem)$/, '_planks');
@@ -129,15 +120,12 @@ export class SurvivalBehavior {
     const mfBot = this.require(domainBot);
     const missing = count - this.count(mfBot, itemName);
     if (missing <= 0) return;
-    const gateWood = GATE.exec(itemName)?.[1];
-    const sticksUsed = gateWood ? GATE_STICKS * missing
-      : itemName === 'torch' ? Math.ceil(missing / TORCHES_PER_STICK)
-        : itemName === 'ladder' ? Math.ceil(missing / LADDERS_AT_ONCE) * LADDER_STICKS : STICKS[itemName] ?? 0;
-    const sticks = Math.max(0, sticksUsed - this.count(mfBot, 'stick'));
+    const recipe = recipeOf(itemName);
+    const rounds = Math.ceil(missing / (recipe?.gives ?? 1));
+    const sticks = Math.max(0, rounds * (recipe?.sticks ?? 0) - this.count(mfBot, 'stick'));
     const table = NEEDS_NO_TABLE.has(itemName) ? 0 : this.planksForTable(mfBot);
-    const trapWood = TRAPDOOR.exec(itemName)?.[1];
-    const wood = gateWood ?? trapWood;
-    const planks = (gateWood ? GATE_PLANKS : trapWood ? TRAPDOOR_PLANKS : PLANKS[itemName] ?? 0) * missing + Math.ceil(sticks / 4) * 2 + table;
+    const wood = /^(.+)_(?:fence_gate|trapdoor)$/.exec(itemName)?.[1];
+    const planks = rounds * (recipe?.planks ?? 0) + planksForSticks(sticks) + table;
     if (planks > 0) await this.ensurePlanks(domainBot, planks, wood && `${wood}_planks`);
     await this.crafting.craftAll(domainBot, [
       { itemName: 'stick', count: sticks },
@@ -146,7 +134,7 @@ export class SurvivalBehavior {
   }
 
   private planksForTable(mfBot: MineflayerBot): number {
-    return this.crafting.hasTable(mfBot) ? 0 : PLANKS.crafting_table;
+    return this.crafting.hasTable(mfBot) ? 0 : recipeOf('crafting_table')!.planks;
   }
 
   /** Walks to where somebody died and picks up what is still there. */

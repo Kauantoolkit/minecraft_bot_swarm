@@ -1,4 +1,5 @@
 import { isLog } from '../domain/value-objects/CarryPolicy';
+import { affordable, logsFor, recipeOf, stoneFor } from '../domain/value-objects/Recipes';
 import type { Stage } from '../domain/value-objects/Blueprint';
 import type { Supply, TaskDescriptor } from '../ipc/messages';
 import type { GoalContext } from './goalTasks';
@@ -9,18 +10,6 @@ const SLAB_LOAD = 96;
 /** With less stone than this one furnace is enough, and the rest is for tools. */
 const MORE_FURNACES_STONE = 32;
 
-/** What one round at the table takes, sticks included, and how many pieces come out of it. */
-interface Recipe { takes: number; gives: number }
-const OF_PLANKS: Array<[RegExp, Recipe]> = [
-  [/^crafting_table$/, { takes: 4, gives: 1 }], [/^chest$/, { takes: 8, gives: 1 }], [/^ladder$/, { takes: 4, gives: 3 }],
-  [/_trapdoor$/, { takes: 6, gives: 2 }], [/_fence_gate$/, { takes: 4, gives: 1 }],
-];
-const OF_STONE: Array<[RegExp, Recipe]> = [[/^furnace$/, { takes: 8, gives: 1 }], [/^cobblestone_slab$/, { takes: 3, gives: 6 }]];
-const PLANKS_IN_LOG = 4;
-
-const recipeFor = (table: Array<[RegExp, Recipe]>, name: string) => table.find(([pattern]) => pattern.test(name))?.[1];
-const costOf = (count: number, { takes, gives }: Recipe) => Math.ceil(count / gives) * takes;
-const affordable = (material: number, { takes, gives }: Recipe) => Math.floor(material / takes) * gives;
 const total = (supplies: Supply[]) => supplies.reduce((sum, { count }) => sum + count, 0);
 
 /**
@@ -40,12 +29,15 @@ export function buildTask(ctx: GoalContext, stage: Stage): TaskDescriptor | null
   const takeStone = (count: number) => { stoneLeft -= count; stoneTaken += count; };
 
   for (const [name, wanted] of Object.entries(work.items)) {
-    const planks = recipeFor(OF_PLANKS, name);
-    const stones = recipeFor(OF_STONE, name);
+    const recipe = recipeOf(name);
     // Any wood will do, so what it has may have another name
     const kind = /_(trapdoor|fence_gate)$/.exec(name)?.[0];
     const owned = Math.min(wanted, carried(other => (kind ? other.endsWith(kind) : other === name)));
-    if (planks) {
+    if (name === 'torch') { // the goal for torches comes before the light
+      const found = stock.find(chests, other => other === name, wanted - owned);
+      supplies.push(...found);
+      pieces += owned + total(found);
+    } else if (recipe && !recipe.cobblestone) {
       const count = name === 'chest' ? 1 : wanted;
       if (owned >= count) { pieces += owned; continue; }
       if (chests.length === 0) { // the first ones are made with what the builder gathers
@@ -53,19 +45,19 @@ export function buildTask(ctx: GoalContext, stage: Stage): TaskDescriptor | null
         pieces += count;
         continue;
       }
-      const possible = Math.min(count - owned, affordable(total(stock.find(chests, isLog, count * planks.takes)) * PLANKS_IN_LOG, planks));
+      const possible = affordable(count - owned, total(stock.find(chests, isLog, logsFor(count, recipe))), pieces => logsFor(pieces, recipe));
       if (possible > 0) {
-        const logs = stock.find(chests, isLog, Math.ceil(costOf(possible, planks) / PLANKS_IN_LOG));
+        const logs = stock.find(chests, isLog, logsFor(possible, recipe));
         const wood = logs[0].itemName.replace('stripped_', '').replace(/_(log|stem)$/, '');
         supplies.push(...logs);
         makes.push({ itemName: kind ? `${wood}${kind}` : name, count: owned + possible });
       }
       pieces += owned + possible;
-    } else if (stones) {
+    } else if (recipe) {
       const limit = name === 'cobblestone_slab' ? SLAB_LOAD : stoneLeft >= MORE_FURNACES_STONE ? wanted : 1;
-      const possible = Math.min(limit - owned, wanted - owned, affordable(stoneLeft, stones));
+      const possible = affordable(Math.min(limit, wanted) - owned, stoneLeft, pieces => stoneFor(pieces, recipe));
       if (possible > 0) {
-        takeStone(costOf(possible, stones));
+        takeStone(stoneFor(possible, recipe));
         makes.push({ itemName: name, count: owned + possible });
       }
       pieces += owned + Math.max(0, possible);
@@ -78,10 +70,6 @@ export function buildTask(ctx: GoalContext, stage: Stage): TaskDescriptor | null
       supplies.push(...earth);
       if (stone > 0) takeStone(stone);
       pieces += inBag + total(earth) + stone;
-    } else {
-      const found = stock.find(chests, other => other === name, wanted - owned);
-      supplies.push(...found);
-      pieces += owned + total(found);
     }
   }
   if (stoneTaken > 0) supplies.push(...stock.find(chests, name => name === 'cobblestone', stoneTaken));
