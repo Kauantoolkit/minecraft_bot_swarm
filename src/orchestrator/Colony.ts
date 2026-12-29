@@ -224,6 +224,9 @@ export class Colony {
     base.center = this.chooseSpot(this.nearestTo(base.center, settled) ?? base, base.rejected);
     base.reached = false;
     base.failures = 0;
+    // The yard of the old place is not in the new one
+    base.isPlanned = false;
+    base.built = [];
     this.save();
     return true;
   }
