@@ -200,7 +200,8 @@ export class WaterBehavior {
     const runtime = runtimeOf(mfBot);
     const down = springSpot(center).offset(1, 0, 0);
     const edge = new Vec3(down.x + 1, center.y, down.z);
-    if (!await goTo(mfBot, new goals.GoalNear(edge.x, edge.y, edge.z, 1), 60_000)) throw new Error('Could not get to the edge of the moat');
+    // Right on it: the ground out there can be a block higher, and from behind it nobody gets to the moat
+    if (!await goTo(mfBot, new goals.GoalXZ(edge.x, edge.z), 60_000)) throw new Error('Could not get to the edge of the moat');
     runtime.workingInMoat = true;
     try {
       await walkTo(mfBot, down);
