@@ -10,16 +10,29 @@ const BITE_RANGE = 1.9;
 const WALK_PER_TICK = 0.12;
 export const HARMFUL =/water|lava|fire|cactus|magma|berry_bush|cobweb|wither_rose|powder_snow/;
 
-type Key = 'forward' | 'back' | 'left' | 'right';
-const KEYS: Key[] = ['forward', 'back', 'left', 'right'];
-/** Ways to give ground without turning the back, the straightest first. The angle is from the way out. */
-const RETREATS: Array<{ keys: Key[]; angle: number }> = [
-  { keys: ['back'], angle: 0 },
-  { keys: ['back', 'left'], angle: Math.PI / 4 },
-  { keys: ['back', 'right'], angle: -Math.PI / 4 },
-  { keys: ['left'], angle: Math.PI / 2 },
-  { keys: ['right'], angle: -Math.PI / 2 },
-];
+const KEYS = ['forward', 'back', 'left', 'right'] as const;
+/** A key counts from this much of the way it pushes, so that two of them make a diagonal. */
+const DIAGONAL = 0.38;
+
+/** Going across is what makes an arrow miss and a group bunch up. With APPROACH it comes closer in a curve. */
+const CROSSING = 3;
+const APPROACH = 1.5;
+/** For every radian less between the first of them and the last. */
+const GATHERING = 4;
+const GATHERING_STEP = 3;
+/** Turning back on itself is standing still: only a wall is worth it. */
+const KEEP_GOING_AROUND = 2;
+const NO_ROOM = 1.2;
+const LOOK_AHEAD = [2, 3];
+const BITERS = 8;
+const BITERS_RANGE = 3.2;
+/** Under this there is no going around, as in a tunnel. */
+const LEAST_CROSSING = 0.5;
+/** Measured running across the arrows: at 12 blocks none hit, at 8 half of them, at 5 all. */
+const DODGING_RANGE = 11;
+const CHARGE_RANGE = 7;
+/** Archers within this arc are one group, and the ones behind are in each other's way. */
+const ONE_SIDE = Math.PI / 3;
 
 /**
  * How close a mob may come before the bot gives ground: what it walks until the
@@ -29,34 +42,90 @@ export function tooCloseAt(ticksToNextBlow: number): number {
   return Math.min(TOO_CLOSE, BITE_RANGE + WALK_PER_TICK * ticksToNextBlow);
 }
 
-/** Moves for one tick to stay where the bot reaches the mob and the mob does not reach it. False when it is already there. */
-export function keepDistance(mfBot: MineflayerBot, mob: Vec3, tooClose = TOO_CLOSE): boolean {
-  const own = mfBot.entity.position;
-  const distance = own.xzDistanceTo(mob);
-  let pressed: Key[] = [];
-  let isStep = false;
-  if (distance < tooClose) {
-    const away = Math.atan2(own.z - mob.z, own.x - mob.x);
-    for (const { keys, angle } of RETREATS) {
-      // Facing the mob, its left is counterclockwise seen from above, where z grows to the south
-      const ground = groundTowards(mfBot, away + angle);
-      if (ground === null) continue;
-      pressed = keys;
-      isStep = ground > 0;
-      break;
+export interface Opponent { at: Vec3; shoots: boolean }
+
+/** Who the bot is fighting, the nearest first, and what is around it. */
+export interface Ring {
+  own: Vec3;
+  opponents: readonly Opponent[];
+  /** How close the nearest one may come. */
+  tooClose: number;
+  lastAngle: number | null;
+  /** How much the ground goes up that way, or null when it is no place to step. */
+  groundTowards(angle: number, distance: number): number | null;
+}
+
+export interface Step { angle: number; climbs: boolean }
+
+export const bearing = (from: Vec3, to: Vec3): number => Math.atan2(to.z - from.z, to.x - from.x);
+
+/** The narrowest arc, in radians, with all of them in it. */
+export function arcOf(from: Vec3, mobs: readonly Vec3[]): number {
+  if (mobs.length < 2) return 0;
+  const angles = mobs.map(mob => bearing(from, mob)).sort((a, b) => a - b);
+  const gaps = angles.map((angle, i) => (i + 1 < angles.length ? angles[i + 1] : angles[0] + 2 * Math.PI) - angle);
+  return 2 * Math.PI - Math.max(...gaps);
+}
+
+/**
+ * Around all of them. From zombies at the distance where the bot reaches them
+ * and they do not reach it. From archers far enough for the arrows to miss, until
+ * they are all on one side; close to one there is no dodging, so it goes straight in.
+ * Null is to stay: in place, and with no side to go to.
+ */
+export function stepAround({ own, opponents, tooClose, lastAngle, groundTowards: ground }: Ring): Step | null {
+  const [nearest] = opponents;
+  if (!nearest) return null;
+  const places = opponents.map(({ at }) => at);
+  const distance = own.xzDistanceTo(nearest.at);
+  const arc = arcOf(own, places);
+  const ways = Array.from({ length: HEADINGS }, (_, i) => {
+    const angle = (i / HEADINGS) * 2 * Math.PI;
+    const crossing = places.reduce((sum, at) => sum + Math.abs(Math.sin(angle - bearing(own, at))), 0) / places.length;
+    return { angle, crossing, rise: ground(angle, 1) };
+  }).filter(({ rise }) => rise !== null);
+  const isNarrow = ways.every(({ crossing }) => crossing < LEAST_CROSSING);
+  const isCharging = nearest.shoots && (distance < CHARGE_RANGE || isNarrow);
+  let pull = distance > TOO_FAR ? 1 : distance < tooClose ? -1 : 0;
+  if (isCharging) pull = distance > BITE_RANGE ? 1 : 0;
+  else if (nearest.shoots && arc > ONE_SIDE) pull = distance < DODGING_RANGE ? -1 : 0;
+  if (pull === 0 && (isCharging || isNarrow)) return null;
+
+  let best: Step | null = null;
+  let bestScore = -Infinity;
+  for (const { angle, crossing, rise } of ways) {
+    const next = own.offset(Math.cos(angle) * GATHERING_STEP, 0, Math.sin(angle) * GATHERING_STEP);
+    let score = APPROACH * pull * Math.cos(angle - bearing(own, nearest.at));
+    if (!isCharging && !isNarrow) {
+      score += CROSSING * crossing + GATHERING * (arc - arcOf(next, places));
+      if (lastAngle !== null) score += KEEP_GOING_AROUND * Math.cos(angle - lastAngle);
     }
-  } else if (distance > TOO_FAR) {
-    const ground = groundTowards(mfBot, Math.atan2(mob.z - own.z, mob.x - own.x));
-    if (ground !== null) pressed = ['forward'];
-    isStep = (ground ?? 0) > 0;
+    for (const ahead of LOOK_AHEAD) if (ground(angle, ahead) === null) score -= NO_ROOM;
+    for (const { at, shoots } of opponents) {
+      const closeness = 1 - own.xzDistanceTo(at) / BITERS_RANGE;
+      if (!shoots && closeness > 0) score -= BITERS * closeness * Math.cos(angle - bearing(own, at));
+    }
+    if (score <= bestScore) continue;
+    bestScore = score;
+    best = { angle, climbs: rise! > 0 };
   }
-  for (const key of KEYS) mfBot.setControlState(key, pressed.includes(key));
-  mfBot.setControlState('jump', isStep && pressed.length > 0);
-  return pressed.length > 0;
+  return best;
+}
+
+/** Goes one way while looking another. Only looking where it goes it runs. */
+export function stepTowards(mfBot: MineflayerBot, { angle, climbs }: Step, facing: number): void {
+  const ahead = Math.cos(angle - facing);
+  const right = Math.sin(angle - facing);
+  mfBot.setControlState('forward', ahead > DIAGONAL);
+  mfBot.setControlState('back', ahead < -DIAGONAL);
+  mfBot.setControlState('right', right > DIAGONAL);
+  mfBot.setControlState('left', right < -DIAGONAL);
+  mfBot.setControlState('sprint', ahead > 1 - DIAGONAL);
+  mfBot.setControlState('jump', climbs);
 }
 
 export function standStill(mfBot: MineflayerBot): void {
-  for (const key of [...KEYS, 'jump'] as const) mfBot.setControlState(key, false);
+  for (const key of [...KEYS, 'jump', 'sprint'] as const) mfBot.setControlState(key, false);
 }
 
 const HEADINGS = 16;
@@ -110,14 +179,14 @@ export function surfaceAt(mfBot: MineflayerBot, at: Vec3, height: number): { y: 
   return null;
 }
 
-/** How much the ground goes up (1) or down (0, -1) one block that way, or null when it is no place to step. */
-function groundTowards(mfBot: MineflayerBot, angle: number): number | null {
-  const next = mfBot.entity.position.offset(Math.cos(angle), 0.1, Math.sin(angle)).floored();
+/** How much the ground goes up (1) or down (0, -1) some blocks that way, or null when it is no place to step. */
+export function groundTowards(mfBot: MineflayerBot, angle: number, distance = 1): number | null {
+  const next = mfBot.entity.position.offset(Math.cos(angle) * distance, 0.1, Math.sin(angle) * distance).floored();
   const at = (y: number) => mfBot.blockAt(next.offset(0, y, 0));
-  for (let y = -2; y <= 2; y++) if (!at(y) || HARMFUL.test(at(y)!.name)) return null;
-  if (isMoat(next) || isNextToMoat(next)) return null;
-  if (isSolid(at(1))) return null;
-  if (isSolid(at(0))) return isSolid(at(2)) ? null : 1;
-  if (isSolid(at(-1))) return 0;
-  return isSolid(at(-2)) ? -1 : null;
+  if (isMoat(next) || isNextToMoat(next) || isSolid(at(1))) return null;
+  const rise = [1, 0, -1].find(up => isSolid(at(up - 1)));
+  if (rise === undefined || (rise === 1 && isSolid(at(2)))) return null;
+  // What it stands on and what it stands in. The water under the ice is no harm
+  const touched = [rise - 1, rise, rise + 1].map(at);
+  return touched.every(block => block && !HARMFUL.test(block.name)) ? rise : null;
 }

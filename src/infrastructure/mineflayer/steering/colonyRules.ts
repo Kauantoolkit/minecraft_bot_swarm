@@ -26,11 +26,14 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
   const isShutIn = !!feet && isBuried(feet);
   const cactus = mfBot.registry.blocksByName.cactus?.id;
   const at = new Vec3(0, 0, 0);
-  const { isFighting, isDesperate } = runtimeOf(mfBot);
+  const { inCombat, isFighting } = runtimeOf(mfBot);
+  const hasPickaxe = mfBot.inventory.items().some(({ name }) => name.endsWith('_pickaxe'));
   return {
     // What the colony built is walked on, never dug or filled in by somebody passing by
     mayBreak: (x, y, z) => {
       const cell = new Vec3(x, y, z);
+      // Stone by hand is standing still with the back to whoever comes
+      if (inCombat && !hasPickaxe && mfBot.blockAt(cell, false)?.harvestTools) return false;
       return !isBuiltGround(cell) || (isShutIn && isBuried(cell));
     },
     mayPlace: (x, y, z) => {
@@ -71,7 +74,7 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
     },
     leap: (from, to) => crossMoat(mfBot, from, to),
     // Whoever is fighting goes to them on purpose
-    pursuers: isFighting || isDesperate ? [] : pursuersAround(mfBot),
+    pursuers: isFighting ? [] : pursuersAround(mfBot),
     priceOf: meeting => priceOfMeeting(mfBot, meeting),
   };
 }

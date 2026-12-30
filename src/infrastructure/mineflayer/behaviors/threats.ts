@@ -10,8 +10,6 @@ type Registry = { blocksByStateId: Record<number, { name: string; boundingBox: s
 
 /** Monsters notice a player from about this far. */
 const NOTICE_RANGE = 35;
-/** Places to walk to from where the bot is. Any tunnel has less. */
-const OPEN_CELLS = 120;
 const MAX_PURSUERS = 8;
 const SHOT = 15;
 const TICKS_PER_BLOCK = 8;
@@ -87,9 +85,6 @@ export class Surroundings {
   isInLine({ position, height }: Entity): boolean {
     return hasClearLine(this.ground, this.mfBot.entity.position.offset(0, 1.62, 0), position.offset(0, (height ?? 1.8) * 0.8, 0));
   }
-
-  /** With room to run, and not in a tunnel. */
-  get isOpen(): boolean { return this.steps.size > OPEN_CELLS; }
 }
 
 /** How many of them at once a bot stands up to, as it is now. */

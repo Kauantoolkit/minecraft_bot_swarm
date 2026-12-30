@@ -12,8 +12,6 @@ export interface BotRuntime {
   inCombat: boolean;
   /** In combat, and not running away from it. */
   isFighting: boolean;
-  /** Every way out has somebody on it, so it runs all the same. */
-  isDesperate: boolean;
   sheltered: boolean;
   /** Going up for air, which comes before anything else. */
   surfacing: boolean;
@@ -52,7 +50,7 @@ export function runtimeOf(mfBot: MineflayerBot): BotRuntime {
   let runtime = runtimes.get(mfBot);
   if (!runtime) {
     runtime = {
-      inCombat: false, isFighting: false, isDesperate: false, sheltered: false, surfacing: false, leavingMoat: false, workingInMoat: false,
+      inCombat: false, isFighting: false, sheltered: false, surfacing: false, leavingMoat: false, workingInMoat: false,
       crossing: false, hunting: false, cancelled: false, startsOver: false, interrupted: false,
     };
     runtimes.set(mfBot, runtime);
