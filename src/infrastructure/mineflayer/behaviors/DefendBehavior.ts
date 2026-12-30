@@ -159,6 +159,9 @@ export class DefendBehavior {
       if (Date.now() < nextSwingAt - TICK_MS / 2) return;
       const mob = nearestInReach();
       if (!mob) return;
+      // A blow it does not feel yet would leave the hand recharging when it does
+      const immuneMs = blows.immuneMs(mob);
+      if (immuneMs > 0 && immuneMs < attackDelayMs(mfBot)) return;
       // Swinging before the weapon recharges deals almost no damage
       nextSwingAt = Date.now() + attackDelayMs(mfBot);
       if (turns) lookAtMob(mob);

@@ -3,10 +3,10 @@ import { Vec3 } from 'vec3';
 import { isMoat, isNextToMoat } from '../sites';
 import { isSolid } from './placement';
 
-/** A zombie hits from about 1.5 blocks and a player from 3: between the two only the bot hits. */
+/** A player hits from 3 blocks away and a zombie was seen biting from up to 1.8: between the two only the bot hits. */
 const TOO_CLOSE = 2.4;
 const TOO_FAR = 2.9;
-const BITE_RANGE = 1.6;
+const BITE_RANGE = 1.9;
 const WALK_PER_TICK = 0.12;
 export const HARMFUL =/water|lava|fire|cactus|magma|berry_bush|cobweb|wither_rose|powder_snow/;
 

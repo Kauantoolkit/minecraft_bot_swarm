@@ -19,8 +19,8 @@ const SPEEDS: Array<[RegExp, number]> = [
   [/_pickaxe$/, 1.2], [/_shovel$/, 1],
 ];
 const FIST_SPEED = 4;
-/** Whoever was just hit takes nothing for half a second. */
-const IMMUNE_MS = 500;
+/** Whoever was just hit takes nothing for half a second. The bot hears of it late, and its next blow takes half a tick to get there. */
+const IMMUNE_MS = 475;
 /** Pushed back and off its feet. */
 const THROWN_MS = 400;
 

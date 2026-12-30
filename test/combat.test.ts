@@ -19,8 +19,8 @@ test('each weapon swings as soon as it deals full damage again', () => {
 });
 
 test('it holds its ground while the next blow comes before the mob', () => {
-  assert.ok(tooCloseAt(0) < 1.7);
-  assert.ok(tooCloseAt(5) < tooCloseAt(10));
+  assert.ok(tooCloseAt(0) > 1.8 && tooCloseAt(0) < 2.1);
+  assert.ok(tooCloseAt(0) < tooCloseAt(4));
   assert.ok(tooCloseAt(100) < 2.9, 'or the bot would back off from where it can still hit');
 });
 
