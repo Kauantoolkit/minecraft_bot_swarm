@@ -10,6 +10,7 @@ import { countWhere } from '../../../domain/value-objects/CarryPolicy';
 import type { Inspection } from '../../../ipc/messages';
 import { MetaStore } from '../BotMeta';
 import { collectDrops } from './drops';
+import { applyItem } from './itemUse';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
 
 /** From the eyes to the nearest side of a block, as for any player. */
@@ -272,7 +273,7 @@ async function put(mfBot: MineflayerBot, cell: Vec3, part: Part, stage: Stage): 
   const support = mfBot.blockAt(cell.plus(side))!;
   if (part.name === 'water') {
     await mfBot.lookAt(cell.offset(0.5, 0, 0.5), true);
-    mfBot.activateItem();
+    applyItem(mfBot);
     await sleep(ANSWER_MS * 3);
     return;
   }

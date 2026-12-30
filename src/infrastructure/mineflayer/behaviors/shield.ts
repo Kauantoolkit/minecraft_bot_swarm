@@ -1,8 +1,8 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import type { Item } from 'prismarine-item';
+import { applyItem } from './itemUse';
 
 export const OFF_HAND_SLOT = 45;
-const OFF_HAND = 1;
 /** Out of 336. A blow of a zombie takes 4, and the shield must not break in the middle of a fight. */
 const LEAST_LEFT = 50;
 
@@ -25,11 +25,7 @@ export class Shield {
   raise(): void {
     if (this.isUp || !shieldOf(this.mfBot)) return;
     this.isUp = true;
-    const { yaw, pitch } = this.mfBot.entity;
-    // activateItem() tells the server that the bot looks south, and the shield only covers the front
-    this.mfBot._client.write('use_item', {
-      hand: OFF_HAND, sequence: 0, rotation: { x: toDegrees(Math.PI - yaw), y: toDegrees(-pitch) },
-    });
+    applyItem(this.mfBot, 'off');
   }
 
   lower(): void {
@@ -41,5 +37,3 @@ export class Shield {
   /** Dying lets go of it. */
   forget(): void { this.isUp = false; }
 }
-
-function toDegrees(radians: number): number { return radians * 180 / Math.PI; }

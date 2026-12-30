@@ -45,7 +45,7 @@ const GATE_LANES = [0, 1];
 const PROTECTED_RADIUS = GROUNDS_RADIUS;
 /** The current of water dies out after this many blocks, unless it falls. */
 const CURRENT = 7;
-const MAX_FALLS = 3;
+const MAX_FALLS = 2;
 const PROTECTED_DEPTH = MOAT_DEPTH + MAX_FALLS + 1;
 /** Where iron is most common. From here on the mine goes straight ahead. */
 const DEEPEST = 16;
@@ -146,13 +146,15 @@ const LADDER_AT = 4;
 /**
  * A ladder on the outer bank of each side of the moat, for bots that fall in.
  * It leads out and not into the base: whatever climbs it still has the moat,
- * the wall and the gate ahead.
+ * the wall and the gate ahead. It starts a jump over the bottom, where the
+ * current does not press anybody against it.
  */
 export function moatLadders(center: Vec3): MoatPiece[] {
   return SIDES.flatMap(outward => {
     const along = new Vec3(-outward.z, 0, outward.x);
-    const top = center.plus(outward.scaled(GROUNDS_RADIUS)).plus(along.scaled(LADDER_AT));
-    return Array.from({ length: MOAT_DEPTH }, (_, i) => ({
+    const from = outward.scaled(GROUNDS_RADIUS).plus(along.scaled(LADDER_AT));
+    const top = center.plus(from);
+    return Array.from({ length: moatDepthAt(from) - 1 }, (_, i) => ({
       cell: top.offset(0, -1 - i, 0),
       support: top.plus(outward).offset(0, -1 - i, 0),
       face: outward.scaled(-1),
@@ -217,17 +219,14 @@ export function edgeOver({ center }: BaseSite, pos: Vec3): Vec3 {
 }
 
 /**
- * How deep a column of the moat is, `from` the center of the base. The outer half
- * is level; the one along the wall is the channel of the water (see Waterworks),
- * with a fall at the end of each current. On the side of the gates the fall comes one
- * block early: under a fall nothing is pushed, and that is where monsters land.
+ * How deep a column of the moat is, `from` the center of the base. Water comes from
+ * two opposite corners (see Waterworks), and the whole width goes one block down
+ * where each current would end: on a dry strip monsters would just stand there.
  */
-export function moatDepthAt(from: Vec3): number {
-  const channel = WALL_RADIUS + 1;
-  if (Math.max(Math.abs(from.x), Math.abs(from.z)) !== channel) return MOAT_DEPTH;
-  const travelled = Math.abs(from.x - channel) + Math.abs(from.z + channel);
-  const isGateArm = travelled > 0 && (from.x === channel || from.z === channel);
-  return MOAT_DEPTH + Math.min(MAX_FALLS, Math.floor((travelled + (isGateArm ? 1 : 0)) / CURRENT));
+export function moatDepthAt({ x, z }: Vec3): number {
+  const r = GROUNDS_RADIUS;
+  const travelled = Math.min(Math.max(r + x, r + z), Math.max(r - x, r - z));
+  return MOAT_DEPTH + Math.min(MAX_FALLS, Math.floor((travelled + 1) / CURRENT));
 }
 
 /** Down in the moat, where nobody has any business. */

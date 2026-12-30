@@ -9,7 +9,9 @@ import { runtimeOf } from './navigation';
 
 const CHECK_MS = 50;
 const WALK_MS = 6_000;
-const CLIMB_MS = 3_000;
+const CLIMB_MS = 4_000;
+/** From anywhere across the moat from a ladder. */
+const NEAR = 1.7;
 const RETRY_MS = 100; // standing still down there is death
 /** A monster next to a ladder is worth walking this much more to another one. */
 const DETOUR = 8;
@@ -34,6 +36,7 @@ export function watchMoat(mfBot: MineflayerBot): void {
       await climbLadder(mfBot, ladder);
     } finally {
       mfBot.setControlState('forward', false);
+      mfBot.setControlState('jump', false);
       runtime.leavingMoat = false;
       nextTryAt = Date.now() + RETRY_MS;
     }
@@ -52,15 +55,16 @@ function ladderOut(mfBot: MineflayerBot, site: BaseSite): MoatPiece | null {
   const monsters = Object.values(mfBot.entities).filter(e => HOSTILE_MOBS.has(e.name ?? '')).map(e => e.position);
   const costOf = ({ cell }: MoatPiece) => cell.distanceTo(feet)
     + (monsters.some(at => at.distanceTo(cell) < Math.min(3, feet.distanceTo(cell))) ? DETOUR : 0);
-  const lowest = Math.min(...pieces.map(({ cell }) => cell.y));
+  const isFoot = ({ cell }: MoatPiece) => !pieces.some(other => other.cell.equals(cell.offset(0, -1, 0)));
   return pieces
-    .filter(piece => piece.cell.y === lowest && isWhole(piece))
+    .filter(piece => isFoot(piece) && isWhole(piece))
     .sort((a, b) => costOf(a) - costOf(b))[0] ?? null;
 }
 
 /**
  * Up a ladder and out on the far side of the moat. The last step is by hand,
- * because the pathfinder jumps at the ladder from the side and falls back.
+ * because the pathfinder jumps at the ladder from the side and falls back. The
+ * current pushes all along, so the way there is corrected all along too.
  */
 async function climbLadder(mfBot: MineflayerBot, { cell, stand, face }: MoatPiece): Promise<void> {
   const foot = cell.offset(0.5, 0, 0.5);
@@ -69,22 +73,21 @@ async function climbLadder(mfBot: MineflayerBot, { cell, stand, face }: MoatPiec
   movements.allowSprinting = true;
   mfBot.pathfinder.setMovements(movements);
   mfBot.pathfinder.setGoal(new goals.GoalNear(cell.x, cell.y, cell.z, 1));
-  await until(() => distance() < 1.1, WALK_MS);
+  await until(() => distance() < NEAR, WALK_MS);
   mfBot.pathfinder.setGoal(null);
-  if (distance() > 1.6) return;
 
-  await walk(mfBot, foot.minus(mfBot.entity.position), () => distance() < 0.3, CLIMB_MS / 3);
-  // Straight at the wall: at an angle it slides off the ladder on the way up
   const isOut = () => mfBot.entity.onGround && mfBot.entity.position.y >= stand.y - 0.1;
-  const isKnockedOff = () => mfBot.entity.position.y < stand.y - 0.5 && distance() > 0.7;
-  await walk(mfBot, face.scaled(-1), () => isOut() || isKnockedOff(), CLIMB_MS);
-}
-
-async function walk(mfBot: MineflayerBot, { x, z }: Vec3, isThere: () => boolean, timeoutMs: number): Promise<void> {
-  await mfBot.look(Math.atan2(-x, -z), 0, true);
-  mfBot.setControlState('forward', true);
-  await until(isThere, timeoutMs);
-  mfBot.setControlState('forward', false);
+  const deadline = Date.now() + CLIMB_MS;
+  while (!isOut() && distance() < NEAR + 1 && Date.now() < deadline) {
+    const { position } = mfBot.entity;
+    const isAside = Math.abs((position.x - foot.x) * face.z) + Math.abs((position.z - foot.z) * face.x) > 0.3;
+    // In front of it, straight at the wall: at an angle it slides off the ladder on the way up
+    const { x, z } = (isAside ? foot : stand.offset(0.5, 0, 0.5)).minus(position);
+    await mfBot.look(Math.atan2(-x, -z), 0, true);
+    mfBot.setControlState('forward', true);
+    mfBot.setControlState('jump', position.y < cell.y + 0.2); // it starts a jump over the bottom
+    await new Promise(resolve => setTimeout(resolve, CHECK_MS));
+  }
 }
 
 async function until(isDone: () => boolean, timeoutMs: number): Promise<void> {

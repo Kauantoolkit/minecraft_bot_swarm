@@ -75,11 +75,24 @@ export async function equipBestWeapon(mfBot: MineflayerBot): Promise<void> {
 
 const MELEE_RANGE = 3.2;
 const nextSwingAt = new WeakMap<MineflayerBot, number>();
+const EYES = 1.62;
+const ARM = 2.9;
+
+function isLevelWith(mfBot: MineflayerBot, target: Entity): boolean {
+  return target.position.distanceTo(mfBot.entity.position) <= MELEE_RANGE;
+}
+
+/** What the game asks for: three blocks from the eyes to the nearest part of the body. For somebody higher up. */
+export function isUnderArm(mfBot: MineflayerBot, { position, width = 0.6, height = 1.8 }: Entity): boolean {
+  const { x, y, z } = position.minus(mfBot.entity.position.offset(0, EYES, 0));
+  const beyond = (from: number, to: number) => Math.max(from, -to, 0);
+  return Math.hypot(beyond(x - width / 2, x + width / 2), beyond(y, y + height), beyond(z - width / 2, z + width / 2)) <= ARM;
+}
 
 /** Hits the target if it is within reach and the weapon has recharged. Safe to call every tick. */
-export function swingAt(mfBot: MineflayerBot, target: Entity): void {
+export function swingAt(mfBot: MineflayerBot, target: Entity, isInReach = isLevelWith): void {
   if (Date.now() < (nextSwingAt.get(mfBot) ?? 0)) return;
-  if (target.position.distanceTo(mfBot.entity.position) > MELEE_RANGE) return;
+  if (!isInReach(mfBot, target)) return;
   nextSwingAt.set(mfBot, Infinity); // until this swing is over
   const swing = async (): Promise<void> => {
     await equipBestWeapon(mfBot);

@@ -4,16 +4,15 @@ import { Entity } from 'prismarine-entity';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { BaseSite, isInMoat, MOAT_DEPTH } from '../../../domain/value-objects/BasePlan';
-import { catchSpot, killRoom, killWindow, ledge, springSpot } from '../../../domain/value-objects/Waterworks';
+import { besideSpring, Catch, CATCHES, catchSpot, killRoom, ledge, springSpots } from '../../../domain/value-objects/Waterworks';
 import { MetaStore } from '../BotMeta';
 import { isMoat } from '../sites';
 import { HOSTILE_MOBS } from './constants';
+import { applyItem } from './itemUse';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
-import { fillCell, isSolid } from './placement';
 import type { TravelBehavior } from './TravelBehavior';
-import { swingAt } from './weapons';
+import { isUnderArm, swingAt } from './weapons';
 
-const SLAB = 'cobblestone_slab';
 const WATER_RANGE = 96;
 const WAYS_TO_WATER = 5;
 const NEAR_HOME = 24;
@@ -29,12 +28,13 @@ const REACH = 6;
 export class WaterBehavior {
   constructor(private readonly travel: TravelBehavior) {}
 
-  /** Pours the water into the channel, which has to be finished: through a hole it would all go down a cave. */
+  /** Pours the water into the moat, which has to be finished: through a hole it would all go down a cave. */
   async flood(domainBot: Bot, site: BaseSite): Promise<void> {
     const mfBot = this.require(domainBot);
-    if (!isSource(mfBot, springSpot(site.center))) {
+    for (const spring of springSpots(site.center)) {
+      if (isSource(mfBot, spring)) continue;
       await this.fetchWater(domainBot, site.center);
-      await this.inMoat(mfBot, site, () => this.pour(mfBot, springSpot(site.center)));
+      await this.inMoat(mfBot, site, spring, () => this.pour(mfBot, spring, site.center));
     }
     console.log(`[Base] ${domainBot.username}: the water runs around the base`);
   }
@@ -52,7 +52,8 @@ export class WaterBehavior {
     if (isTaken() || !Object.values(mfBot.entities).some(isLeft)) return;
 
     const before = count();
-    await this.inMoat(mfBot, site, async () => {
+    const [entrance] = springSpots(site.center).sort((a, b) => a.distanceTo(mfBot.entity.position) - b.distanceTo(mfBot.entity.position));
+    await this.inMoat(mfBot, site, entrance, async () => {
       const start = mfBot.entity.position;
       const spots = ledge(site.center);
       const nearest = spots.reduce((best, spot, i) => (spot.distanceTo(start) < spots[best].distanceTo(start) ? i : best), 0);
@@ -64,12 +65,17 @@ export class WaterBehavior {
     console.log(`[Base] ${domainBot.username}: ${count() - before} blocks picked up in the moat`);
   }
 
-  /** Kills through the window what the water brought and, with nobody left, goes in for what they dropped. */
+  /** Kills from both perches what the water brought and, with nobody left, goes in for what they dropped. */
   async harvest(domainBot: Bot, site: BaseSite): Promise<void> {
+    for (const side of CATCHES) await this.harvestAt(domainBot, site, side);
+  }
+
+  private async harvestAt(domainBot: Bot, site: BaseSite, side: Catch): Promise<void> {
     const mfBot = this.require(domainBot);
-    const rooms = killRoom(site.center);
-    const { x, y, z } = rooms[rooms.length - 1].feet;
-    if (!await goTo(mfBot, new goals.GoalBlock(x, y, z), 40_000)) throw new Error('Could not get to the window of the moat');
+    const [inside, ...onEdge] = killRoom(site.center, side).slice(-3).map(({ feet }) => feet);
+    if (!await goTo(mfBot, new goals.GoalBlock(inside.x, inside.y, inside.z), 40_000)) throw new Error('Could not get to the perch over the moat');
+    for (const spot of onEdge) if (!await walkTo(mfBot, spot)) throw new Error('Could not get to the edge of the perch');
+    const corner = catchSpot(site.center, side);
 
     const caught = (): Entity[] => Object.values(mfBot.entities).filter(e => HOSTILE_MOBS.has(e.name ?? '')
       && e.isValid !== false && isInMoat(site, e.position.floored()) && e.position.distanceTo(mfBot.entity.position) < REACH);
@@ -78,33 +84,31 @@ export class WaterBehavior {
     mfBot.on('entityDead', onDead);
     const deadline = Date.now() + KILLING_MS;
     let quietSince = Date.now();
-    while (Date.now() < deadline && Date.now() - quietSince < QUIET_MS) {
-      throwIfCancelled(mfBot);
-      const [nearest] = caught().sort((a, b) => distance(mfBot, a) - distance(mfBot, b));
-      if (nearest) {
-        quietSince = Date.now();
-        swingAt(mfBot, nearest);
+    const runtime = runtimeOf(mfBot);
+    try {
+      await mfBot.lookAt(corner.offset(0.5, 0, 0.5), true);
+      // Leaning over the edge, as far as sneaking lets it: it is no fall, and nobody has to take it out
+      runtime.workingInMoat = true;
+      mfBot.setControlState('sneak', true);
+      while (Date.now() < deadline && Date.now() - quietSince < QUIET_MS) {
+        throwIfCancelled(mfBot);
+        const near = caught();
+        if (near.length > 0) quietSince = Date.now();
+        const target = near.find(mob => isUnderArm(mfBot, mob));
+        if (target) swingAt(mfBot, target, isUnderArm);
+        else await mfBot.lookAt(corner.offset(0.5, 0, 0.5), true);
+        mfBot.setControlState('forward', !target);
+        await sleep(50);
       }
-      await sleep(50);
+      if (caught().length === 0) await this.collect(mfBot, corner);
+    } finally {
+      mfBot.clearControlStates();
+      mfBot.removeListener('entityDead', onDead);
+      const isDown = mfBot.entity.position.y < onEdge[0].y - 0.5;
+      if (isDown) await this.leaveMoat(mfBot, site.center);
+      else await walkTo(mfBot, onEdge[0]).finally(() => { runtime.workingInMoat = false; });
     }
-    mfBot.removeListener('entityDead', onDead);
-    if (caught().length === 0) await this.collect(mfBot, site.center);
-    console.log(`[Base] ${domainBot.username}: ${kills} killed at the window of the moat`);
-  }
-
-  /** Leaves the gap a sword goes through. */
-  private async shutWindow(mfBot: MineflayerBot, center: Vec3): Promise<boolean> {
-    const [slot, lintel] = killWindow(center);
-    if (!isSolid(mfBot.blockAt(lintel))) await fillCell(mfBot, lintel);
-    const isShut = () => mfBot.blockAt(slot)?.name === SLAB && mfBot.blockAt(slot)!.getProperties().type === 'top';
-    if (isShut()) return isSolid(mfBot.blockAt(lintel));
-    if (isSolid(mfBot.blockAt(slot))) await dig(mfBot, slot);
-    const slab = mfBot.inventory.items().find(item => item.name === SLAB);
-    if (!slab || !isSolid(mfBot.blockAt(lintel))) return false;
-    await mfBot.equip(slab, 'hand');
-    // Against the block over it, or the slab would go on the lower half
-    await mfBot.placeBlock(mfBot.blockAt(lintel)!, new Vec3(0, -1, 0)).catch(() => {});
-    return isShut();
+    console.log(`[Base] ${domainBot.username}: ${kills} killed from the perch over the moat`);
   }
 
   /** With none in sight it goes one way after the other, coming back to the base in between. */
@@ -132,29 +136,29 @@ export class WaterBehavior {
       if (!await goTo(mfBot, new goals.GoalNear(at.x, at.y + 1, at.z, 2), 60_000)) continue;
       await mfBot.equip(bucket, 'hand');
       await mfBot.lookAt(at.offset(0.5, 0.8, 0.5), true);
-      mfBot.activateItem();
+      applyItem(mfBot);
       await sleep(600);
       if (holds('water_bucket')) return true;
     }
     return false;
   }
 
-  private async pour(mfBot: MineflayerBot, spring: Vec3): Promise<void> {
-    if (!await walkTo(mfBot, spring.offset(1, 0, 0))) throw new Error('Could not get to the spring of the moat');
+  private async pour(mfBot: MineflayerBot, spring: Vec3, center: Vec3): Promise<void> {
+    if (!await walkTo(mfBot, besideSpring(center, spring))) throw new Error('Could not get to the spring of the moat');
     const bucket = mfBot.inventory.items().find(item => item.name === 'water_bucket');
     if (!bucket) throw new Error('No water in the bucket');
     await mfBot.equip(bucket, 'hand');
     await mfBot.lookAt(spring.offset(0.5, 0, 0.5), true);
-    mfBot.activateItem();
+    applyItem(mfBot);
     await sleep(600);
     if (!isSource(mfBot, spring)) throw new Error('The water did not stay in the moat');
   }
 
-  /** Jumps down next to the spring, works there and leaves by a ladder. */
-  private async inMoat(mfBot: MineflayerBot, { center }: BaseSite, work: () => Promise<void>): Promise<void> {
+  /** Jumps down next to a spring, works there and leaves by a ladder. */
+  private async inMoat(mfBot: MineflayerBot, { center }: BaseSite, spring: Vec3, work: () => Promise<void>): Promise<void> {
     const runtime = runtimeOf(mfBot);
-    const down = springSpot(center).offset(1, 0, 0);
-    const edge = new Vec3(down.x + 1, center.y, down.z);
+    const down = besideSpring(center, spring);
+    const edge = new Vec3(down.x, center.y, down.z + Math.sign(spring.z - center.z));
     // Right on it: the ground out there can be a block higher, and from behind it nobody gets to the moat
     if (!await goTo(mfBot, new goals.GoalXZ(edge.x, edge.z), 60_000)) throw new Error('Could not get to the edge of the moat');
     runtime.workingInMoat = true;
@@ -163,35 +167,25 @@ export class WaterBehavior {
       if (mfBot.entity.position.y > center.y - MOAT_DEPTH + 0.5) throw new Error('Could not get down into the moat');
       await work();
     } finally {
-      runtime.workingInMoat = false; // from here on watchMoat takes it out
-      const deadline = Date.now() + CLIMB_OUT_MS;
-      while (mfBot.entity.position.y < center.y - 0.5 && Date.now() < deadline && !runtime.cancelled) await sleep(200);
+      await this.leaveMoat(mfBot, center);
     }
   }
 
-  /** In through the window, to the corner and back, closing it behind. */
-  private async collect(mfBot: MineflayerBot, center: Vec3): Promise<void> {
+  /** From here on watchMoat takes it out. */
+  private async leaveMoat(mfBot: MineflayerBot, center: Vec3): Promise<void> {
     const runtime = runtimeOf(mfBot);
-    const inside = mfBot.entity.position.floored();
-    const [slot, lintel] = killWindow(center);
-    const corner = catchSpot(center);
+    runtime.workingInMoat = false;
+    const deadline = Date.now() + CLIMB_OUT_MS;
+    while (mfBot.entity.position.y < center.y - 0.5 && Date.now() < deadline && !runtime.cancelled) await sleep(200);
+  }
+
+  /** Down from the perch to the corner, where the current holds what they dropped. */
+  private async collect(mfBot: MineflayerBot, corner: Vec3): Promise<void> {
     const hasDrops = Object.values(mfBot.entities).some(e => e.name === 'item' && e.position.distanceTo(corner) < 4);
     if (!hasDrops) return;
-    runtime.workingInMoat = true;
-    try {
-      for (const cell of [slot, lintel]) await dig(mfBot, cell);
-      await walkTo(mfBot, slot);
-      await walkTo(mfBot, new Vec3(corner.x, corner.y, slot.z));
-      await walkTo(mfBot, corner);
-      await sleep(COLLECTING_MS);
-      await walkTo(mfBot, new Vec3(corner.x, corner.y, slot.z));
-      await walkTo(mfBot, slot);
-      await walkTo(mfBot, inside);
-    } finally {
-      runtime.workingInMoat = false;
-      const isBack = () => !isMoat(mfBot.entity.position.floored());
-      if (isBack() && !await this.shutWindow(mfBot, center)) console.warn(`[Base] ${mfBot.username}: the window of the moat stayed open`);
-    }
+    mfBot.clearControlStates();
+    await walkTo(mfBot, corner);
+    await sleep(COLLECTING_MS);
   }
 
   private require(domainBot: Bot): MineflayerBot {
@@ -199,10 +193,6 @@ export class WaterBehavior {
     if (!mfBot?.entity) throw new Error('Bot not connected');
     return mfBot;
   }
-}
-
-function distance(mfBot: MineflayerBot, entity: Entity): number {
-  return entity.position.distanceTo(mfBot.entity.position);
 }
 
 /** Water under the open sky or in a cave, but never that of the moat. The nearest first. */
@@ -214,15 +204,6 @@ function waterAround(mfBot: MineflayerBot): Vec3[] {
 function isSource(mfBot: MineflayerBot, at: Vec3): boolean {
   const block = mfBot.blockAt(at);
   return block?.name === 'water' && Number(block.getProperties().level) === 0;
-}
-
-async function dig(mfBot: MineflayerBot, cell: Vec3): Promise<void> {
-  await waitForPeace(mfBot);
-  const block = mfBot.blockAt(cell);
-  if (!block || !isSolid(block) || !mfBot.canDigBlock(block)) return;
-  const tool = mfBot.pathfinder.bestHarvestTool(block);
-  if (tool) await mfBot.equip(tool, 'hand');
-  await mfBot.dig(block, true).catch(() => {});
 }
 
 /** In a straight line and by hand: for the pathfinder the moat is a place to stay out of. */
@@ -238,11 +219,11 @@ async function walkTo(mfBot: MineflayerBot, spot: Vec3): Promise<boolean> {
     const { x, z } = target.minus(mfBot.entity.position);
     await mfBot.look(Math.atan2(-x, -z), 0, true);
     mfBot.setControlState('forward', true);
+    mfBot.setControlState('jump', spot.y - mfBot.entity.position.y > 0.5); // the bottom goes up in steps towards the springs
     // Slow, to stop on the spot; but sneaking would keep it from dropping down to it
     mfBot.setControlState('sneak', Math.hypot(x, z) < 0.6 && mfBot.entity.position.y - spot.y < 0.5);
     await sleep(50);
   }
-  mfBot.setControlState('forward', false);
-  mfBot.setControlState('sneak', false);
+  for (const control of ['forward', 'jump', 'sneak'] as const) mfBot.setControlState(control, false);
   return isThere();
 }

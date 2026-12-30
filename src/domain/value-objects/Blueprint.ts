@@ -122,11 +122,11 @@ function stageOf({ x, y, z }: Vec3, name: string): Stage {
   if (name.endsWith('_trapdoor')) return 'traps';
   if (name.endsWith('_fence_gate')) return 'gate';
   if (/^(crafting_table|furnace)$/.test(name)) return 'workshop';
-  if (name === 'cobblestone_slab') return y < 0 ? 'waterworks' : 'roof';
+  if (name === 'cobblestone_slab') return 'roof';
   if (y >= 0) return radius === WALL && name !== 'air' ? 'wall' : radius <= YARD ? 'yard' : 'moat';
   if (radius <= YARD) return y === -1 && name !== 'air' ? 'yard' : 'waterworks';
   if (radius === WALL) return name === 'air' ? 'waterworks' : 'moat';
-  // The channel goes below the ledge, and is dug from down there
+  // What is deeper than the springs is dug from down there
   return y < LEDGE || (y === LEDGE && name === 'air') ? 'waterworks' : 'moat';
 }
 

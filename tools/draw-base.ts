@@ -4,12 +4,12 @@ import * as path from 'path';
 import { gzipSync } from 'zlib';
 import { Vec3 } from 'vec3';
 import {
-  chestSpots, furnaceSpots, gateSpots, isEntrance, isStairCell, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+  chestSpots, furnaceSpots, gateSpots, isEntrance, isStairCell, MOAT_DEPTH, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
-import { killRoom, killWindow, springSpot } from '../src/domain/value-objects/Waterworks';
+import { CATCHES, killRoom, springSpots } from '../src/domain/value-objects/Waterworks';
 
-const [EDGE, BANK, LEDGE, CHANNEL, WALL] = [11, 9, 8, 7, 6];
-const [LOWEST, HIGHEST, WALL_HEIGHT, LEDGE_FLOOR] = [-7, 6, 3, -4];
+const [EDGE, BANK, WALL] = [11, 9, 6];
+const [LOWEST, HIGHEST, WALL_HEIGHT] = [-6, 6, 3];
 const STONE = 'cobblestone';
 const O = new Vec3(0, 0, 0);
 /** The mine goes down from here, and at height 0 there would be nowhere to go. */
@@ -28,23 +28,19 @@ for (let x = -EDGE; x <= EDGE; x++) {
     if (radius > BANK) for (const y of [-1, -2]) set(x, y, z, 'dirt');
     // Room for the run before the jump, also with a hill right behind the moat
     if (radius > BANK) for (let y = 0; y < HIGHEST; y++) if (isEntrance({ center: O }, new Vec3(x, y, z))) set(x, y, z, 'air');
-    if (radius === BANK) for (let y = -1; y >= LEDGE_FLOOR; y--) set(x, y, z, STONE);
-    if (radius === LEDGE) {
-      for (let y = -1; y > LEDGE_FLOOR; y--) set(x, y, z, 'air');
-      set(x, LEDGE_FLOOR, z, STONE);
-    }
+    if (radius === BANK) for (let y = -1; y >= -MOAT_DEPTH; y--) set(x, y, z, STONE);
     if (radius < WALL) set(x, -1, z, isStairCell({ center: AT_SEA_LEVEL }, AT_SEA_LEVEL.offset(x, -1, z)) ? 'air' : STONE);
   }
 }
-for (let x = -CHANNEL; x <= CHANNEL; x++) {
-  for (let z = -CHANNEL; z <= CHANNEL; z++) {
-    if (Math.max(Math.abs(x), Math.abs(z)) !== CHANNEL) continue;
+for (let x = -BANK + 1; x < BANK; x++) {
+  for (let z = -BANK + 1; z < BANK; z++) {
+    if (Math.max(Math.abs(x), Math.abs(z)) <= WALL) continue;
     const depth = moatDepthAt(new Vec3(x, 0, z));
     for (let y = -1; y >= -depth; y--) {
       set(x, y, z, 'air');
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const radius = Math.max(Math.abs(x + dx), Math.abs(z + dz));
-        if (radius === WALL || (radius === LEDGE && y <= LEDGE_FLOOR)) set(x + dx, y, z + dz, STONE);
+        if (radius === WALL || radius === BANK) set(x + dx, y, z + dz, STONE);
       }
     }
     set(x, -depth - 1, z, STONE);
@@ -63,8 +59,7 @@ for (const cell of torchSpots(O)) put(cell, 'torch');
 for (const { cell, face } of moatLadders(O)) put(cell, `ladder[facing=${facing(face)}]`);
 for (const { cell, face } of moatTraps(O)) put(cell, `oak_trapdoor[facing=${facing(face)},half=top,open=true]`);
 
-const room = killRoom(O).flatMap(place => place.cells);
-const [slot, lintel] = killWindow(O);
+const room = CATCHES.flatMap(side => killRoom(O, side)).flatMap(place => place.cells);
 for (const cell of room) {
   for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [0, 1, 0]]) {
     const next = cell.offset(dx, dy, dz);
@@ -72,9 +67,7 @@ for (const cell of room) {
   }
 }
 for (const cell of room) if (cell.y < 0) put(cell, 'air');
-put(slot, 'cobblestone_slab[type=top]');
-put(lintel, STONE);
-put(springSpot(O), 'water[level=0]');
+for (const spring of springSpots(O)) put(spring, 'water[level=0]');
 
 const size = [EDGE * 2 + 1, HIGHEST - LOWEST, EDGE * 2 + 1];
 const palette = new Map<string, number>();

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vec3 } from 'vec3';
 import {
-  chestSpots, furnaceSpots, gateSpots, isInMoat, landingOf, isInsideWall, isStairCell, mineLength, mineLevels, mineStep, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+  chestSpots, furnaceSpots, gateSpots, isInMoat, landingOf, isInsideWall, isStairCell, mineLength, mineLevels, mineStep, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
 import { basePlan, judge, materialFor, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
-import { springSpot } from '../src/domain/value-objects/Waterworks';
+import { CATCHES, catchSpot, killRoom, springSpots } from '../src/domain/value-objects/Waterworks';
 import { countWhere, missingFromSet } from '../src/domain/value-objects/CarryPolicy';
 import type { ItemSummary, StageWork } from '../src/ipc/messages';
 import { taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
@@ -31,7 +31,7 @@ test('the schematic has everything where the bots look for it', () => {
   assert.deepEqual(at('_fence_gate'), spots(gateSpots(O)));
   assert.deepEqual(at('ladder'), spots(moatLadders(O).map(piece => piece.cell)));
   assert.deepEqual(at('_trapdoor'), spots(moatTraps(O).map(piece => piece.cell)));
-  assert.deepEqual(at('water'), spots([springSpot(O)]));
+  assert.deepEqual(at('water'), spots(springSpots(O)));
   for (const cell of roofCells(O)) assert.equal(plan.wantedAt(cell)?.name, 'cobblestone_slab');
 });
 
@@ -39,6 +39,23 @@ test('the moat of the schematic is the one bots stay out of', () => {
   for (const { at: cell, name } of plan.parts) {
     const isHole = isInMoat({ center: O }, cell);
     if (isHole) assert.match(name, /^(air|water|ladder)$|_trapdoor$/, `${cell} is ${name}`);
+  }
+});
+
+test('the moat goes down across its whole width, from the springs to the two corners with a perch', () => {
+  const depths = (cells: Array<[number, number]>) => cells.map(([x, z]) => moatDepthAt(new Vec3(x, 0, z))).join('');
+  const along = Array.from({ length: 17 }, (_, i) => i - 8);
+  for (const z of [-8, -7]) assert.equal(depths(along.map(x => [x, z])), z === -8 ? '33333344444445555' : '33333344444445555');
+  for (const x of [8, 7]) assert.equal(depths(along.map(z => [x, -z])), '33333344444445555');
+  for (const side of CATCHES) {
+    const { x, y, z } = catchSpot(O, side);
+    assert.ok(y === -5 && plan.wantedAt(new Vec3(x, y, z))?.name === 'air');
+    const room = killRoom(O, side);
+    for (const { feet, cells } of room) {
+      for (const cell of cells) if (cell.y < 0) assert.equal(plan.wantedAt(cell)?.name, 'air', `${cell}`);
+      assert.ok(plan.isSolidAt(feet.offset(0, -1, 0)), `nothing under ${feet}`);
+    }
+    assert.equal(room[room.length - 1].feet.y, y + 2); // out of their reach
   }
 });
 
