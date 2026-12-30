@@ -16,6 +16,7 @@ import { huntersAround } from './hunters';
 import { runtimeOf } from './navigation';
 import { FLEE_HEALTH, pursuerFrom, pursuersAround, standsUpTo, Surroundings } from './threats';
 import { nearestHole, SEAL_BLOCKS } from './refuge';
+import { Shield, shieldOf } from './shield';
 import { attackDelayMs, blowsSeenBy, equipBestWeapon, hasWeapon } from './weapons';
 
 /** With nobody around. Being hurt does not wait for it. */
@@ -79,6 +80,7 @@ export class DefendBehavior {
     const runtime = runtimeOf(mfBot);
     const steering = mfBot.pathfinder as unknown as Pilot;
     const blows = blowsSeenBy(mfBot);
+    const shield = new Shield(mfBot);
     const ignoredUntil = new Map<number, number>();
 
     let state: DefendState = 'idle';
@@ -117,6 +119,7 @@ export class DefendBehavior {
         standStill(mfBot);
         stance = '';
       }
+      if (next !== 'attacking') shield.lower();
       state = next;
       threatId = mob?.id ?? null;
       runtime.inCombat = next !== 'idle' && !runtime.sheltered;
@@ -159,13 +162,19 @@ export class DefendBehavior {
       // Swinging before the weapon recharges deals almost no damage
       nextSwingAt = Date.now() + attackDelayMs(mfBot);
       if (turns) lookAtMob(mob);
+      shield.lower();
       mfBot.attack(mob);
     };
 
     const holdGround = (mob: Entity): void => {
       lookAtMob(mob);
       const ticksToNextBlow = Math.max(nextSwingAt - Date.now(), blows.immuneMs(mob), 0) / TICK_MS;
-      keepDistance(mfBot, mob.position, blows.isThrown(mob) ? 0 : tooCloseAt(ticksToNextBlow));
+      // Whoever hits the shield is pushed back by it
+      const holds = shieldOf(mfBot) !== null || blows.isThrown(mob);
+      const isMoving = keepDistance(mfBot, mob.position, holds ? 0 : tooCloseAt(ticksToNextBlow));
+      // Nobody walks at that pace behind a shield
+      if (isMoving) shield.lower();
+      else shield.raise();
     };
 
     const fleeFrom = (mob: Entity, isOpen: boolean): void => {
@@ -333,7 +342,10 @@ export class DefendBehavior {
       const isSame = state === 'attacking' && stance === nextStance && (threatId === target.id || stance === 'close') && !isLost;
       enter('attacking', target);
       if (isSame) return;
-      if (stance === 'close') standStill(mfBot);
+      if (stance === 'close') {
+        standStill(mfBot);
+        shield.lower();
+      }
       stance = nextStance;
 
       equipBestWeapon(mfBot).catch(() => {});
@@ -362,7 +374,7 @@ export class DefendBehavior {
     };
 
     // The entity list is reset on death, so the fight has to be forgotten too
-    const onDeath = (): void => { state = 'idle'; stance = ''; threatId = null; runtime.inCombat = false; runtime.isFighting = false; };
+    const onDeath = (): void => { shield.forget(); state = 'idle'; stance = ''; threatId = null; runtime.inCombat = false; runtime.isFighting = false; };
 
     mfBot.on('physicsTick', tick);
     mfBot.on('death', onDeath);

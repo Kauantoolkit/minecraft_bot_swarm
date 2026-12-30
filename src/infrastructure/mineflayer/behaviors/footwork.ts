@@ -29,8 +29,8 @@ export function tooCloseAt(ticksToNextBlow: number): number {
   return Math.min(TOO_CLOSE, BITE_RANGE + WALK_PER_TICK * ticksToNextBlow);
 }
 
-/** Moves for one tick to stay where the bot reaches the mob and the mob does not reach it. */
-export function keepDistance(mfBot: MineflayerBot, mob: Vec3, tooClose = TOO_CLOSE): void {
+/** Moves for one tick to stay where the bot reaches the mob and the mob does not reach it. False when it is already there. */
+export function keepDistance(mfBot: MineflayerBot, mob: Vec3, tooClose = TOO_CLOSE): boolean {
   const own = mfBot.entity.position;
   const distance = own.xzDistanceTo(mob);
   let pressed: Key[] = [];
@@ -52,6 +52,7 @@ export function keepDistance(mfBot: MineflayerBot, mob: Vec3, tooClose = TOO_CLO
   }
   for (const key of KEYS) mfBot.setControlState(key, pressed.includes(key));
   mfBot.setControlState('jump', isStep && pressed.length > 0);
+  return pressed.length > 0;
 }
 
 export function standStill(mfBot: MineflayerBot): void {

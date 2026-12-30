@@ -5,6 +5,7 @@ import type { Bot } from 'mineflayer';
 import 'mineflayer-pathfinder'; // adds the pathfinder to the type of the bot
 import type { Entity } from 'prismarine-entity';
 import { tooCloseAt } from '../src/infrastructure/mineflayer/behaviors/footwork';
+import { Shield } from '../src/infrastructure/mineflayer/behaviors/shield';
 import { blowsSeenBy, rechargeTicks } from '../src/infrastructure/mineflayer/behaviors/weapons';
 
 test('each weapon swings as soon as it deals full damage again', () => {
@@ -21,6 +22,31 @@ test('it holds its ground while the next blow comes before the mob', () => {
   assert.ok(tooCloseAt(0) < 1.7);
   assert.ok(tooCloseAt(5) < tooCloseAt(10));
   assert.ok(tooCloseAt(100) < 2.9, 'or the bot would back off from where it can still hit');
+});
+
+test('the shield covers the side the bot is looking at, and is spared before it breaks', () => {
+  const sent: Array<{ hand: number; rotation: { x: number } }> = [];
+  const slots: unknown[] = [];
+  let lowered = 0;
+  const mfBot = {
+    inventory: { slots }, entity: { yaw: Math.PI / 2, pitch: 0 }, deactivateItem: () => { lowered++; },
+    _client: { write: (_: string, packet: typeof sent[number]) => sent.push(packet) },
+  } as unknown as Bot;
+  const shield = new Shield(mfBot);
+  shield.raise();
+  assert.equal(sent.length, 0, 'it has none');
+  slots[45] = { name: 'shield', maxDurability: 336, durabilityUsed: 0 };
+  shield.raise();
+  shield.raise();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].hand, 1);
+  assert.equal(sent[0].rotation.x, 90);
+  shield.lower();
+  shield.lower();
+  assert.equal(lowered, 1);
+  slots[45] = { name: 'shield', maxDurability: 336, durabilityUsed: 300 };
+  shield.raise();
+  assert.equal(sent.length, 1, 'worn out');
 });
 
 test('a mob just hit is out of the way, and a dying one is no target', () => {
