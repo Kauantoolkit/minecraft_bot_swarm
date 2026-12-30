@@ -11,7 +11,8 @@ type Registry = { blocksByStateId: Record<number, { name: string; boundingBox: s
 /** Monsters notice a player from about this far. */
 const NOTICE_RANGE = 35;
 const MAX_PURSUERS = 8;
-const SHOT = 15;
+/** How far they shoot from. */
+export const SHOT = 15;
 const TICKS_PER_BLOCK = 8;
 /** Spiders, and baby zombies, which are half as tall. */
 const FAST_TICKS_PER_BLOCK = 5.8;

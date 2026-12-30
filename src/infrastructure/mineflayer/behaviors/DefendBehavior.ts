@@ -14,7 +14,7 @@ import { HOSTILE_MOBS, AERIAL_MOBS, CREEPER_FLEE_RADIUS, SHOOTERS, SHOT_RANGE } 
 import { bearing, groundTowards, isAnyAhead, standStill, stepAround, stepTowards, tooCloseAt, wayOut } from './footwork';
 import { huntersAround } from './hunters';
 import { runtimeOf } from './navigation';
-import { FLEE_HEALTH, pursuerFrom, pursuersAround, standsUpTo, Surroundings } from './threats';
+import { FLEE_HEALTH, pursuerFrom, pursuersAround, SHOT, standsUpTo, Surroundings } from './threats';
 import { nearestHole, SEAL_BLOCKS } from './refuge';
 import { Shield } from './shield';
 import { attackDelayMs, blowsSeenBy, equipBestWeapon, hasWeapon } from './weapons';
@@ -261,7 +261,7 @@ export class DefendBehavior {
       const margin = isFleeing ? FLEE_MARGIN : 0;
       const creeperRange = CREEPER_FLEE_RADIUS + margin;
       const isShotAt = state !== 'idle' || now - hurtAt < HURT_MEMORY_MS || !hasWeapon(mfBot);
-      const shooterRange = (isShotAt ? SHOT_RANGE : radius) + margin;
+      const shooterRange = (isShotAt ? SHOT_RANGE : SHOT) + margin;
       const crowdMargin = isFleeing && !hasWeapon(mfBot) ? UNARMED_MARGIN : margin;
       const reach = radius + crowdMargin;
       const around = new Surroundings(mfBot, Math.max(reach, PACK_RANGE + margin));
