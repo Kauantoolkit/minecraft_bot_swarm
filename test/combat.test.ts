@@ -5,7 +5,7 @@ import type { Bot } from 'mineflayer';
 import 'mineflayer-pathfinder'; // adds the pathfinder to the type of the bot
 import type { Entity } from 'prismarine-entity';
 import { Vec3 } from 'vec3';
-import { arcOf, Ring, Step, stepAround, tooCloseAt } from '../src/infrastructure/mineflayer/behaviors/footwork';
+import { arcOf, isAnyAhead, Ring, Step, stepAround, tooCloseAt } from '../src/infrastructure/mineflayer/behaviors/footwork';
 import { Shield } from '../src/infrastructure/mineflayer/behaviors/shield';
 import { blowsSeenBy, rechargeTicks } from '../src/infrastructure/mineflayer/behaviors/weapons';
 
@@ -64,6 +64,20 @@ test('going around leaves the archers on one side, and far', () => {
 test('it does not go around through a zombie', () => {
   const opponents = [{ at: at(0, 1.5), shoots: false }, { at: at(10, 0), shoots: true }];
   assert.ok(Math.sin(stepAround(ring({ opponents, lastAngle: 1 }))!.angle) < 0.2);
+});
+
+test('in a tunnel it backs off, and at the end of it runs past all of them', () => {
+  const opponents = [{ at: at(1.5, 0), shoots: false }, { at: at(2.5, 0), shoots: false }];
+  const tunnelFrom = (end: number) => (to: number, distance: number) =>
+    (Math.abs(Math.sin(to) * distance) > 0.5 || Math.cos(to) * distance < end ? null : 0);
+  const back = stepAround(ring({ opponents, groundTowards: tunnelFrom(-9) }))!;
+  assert.ok(Math.cos(back.angle) < -0.9 && !back.isThrough);
+  const past = stepAround(ring({ opponents, groundTowards: tunnelFrom(-0.5) }))!;
+  assert.ok(Math.cos(past.angle) > 0.9 && past.isThrough);
+  const places = opponents.map(({ at: place }) => place);
+  assert.ok(isAnyAhead(at(2, 0), 0, places), 'between the two');
+  assert.ok(isAnyAhead(at(3, 0), 0, places), 'it would bite');
+  assert.ok(!isAnyAhead(at(5, 0), 0, places));
 });
 
 test('the shield covers the side the bot is looking at, and is spared before it breaks', () => {

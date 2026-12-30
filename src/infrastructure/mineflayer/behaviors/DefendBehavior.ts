@@ -11,7 +11,7 @@ import { isSolid } from './placement';
 import type { Pilot } from '../steering/Pilot';
 import { ts } from '../utils';
 import { HOSTILE_MOBS, AERIAL_MOBS, CREEPER_FLEE_RADIUS, SHOOTERS, SHOT_RANGE } from './constants';
-import { bearing, groundTowards, standStill, stepAround, stepTowards, tooCloseAt, wayOut } from './footwork';
+import { bearing, groundTowards, isAnyAhead, standStill, stepAround, stepTowards, tooCloseAt, wayOut } from './footwork';
 import { huntersAround } from './hunters';
 import { runtimeOf } from './navigation';
 import { FLEE_HEALTH, pursuerFrom, pursuersAround, standsUpTo, Surroundings } from './threats';
@@ -99,6 +99,8 @@ export class DefendBehavior {
     /** The ones it goes around, and the way it is going. */
     let opponents: Entity[] = [];
     let lastAngle: number | null = null;
+    /** The way it is running past all of them, from a wall it had its back against. */
+    let through: number | null = null;
 
     const enter = (next: DefendState, mob: Entity | null): void => {
       if (state !== next) {
@@ -176,6 +178,14 @@ export class DefendBehavior {
       const distanceTo = (e: Entity) => e.position.distanceTo(own);
       const mobs = opponents.filter(e => e.isValid !== false && !blows.isDying(e)).sort((a, b) => distanceTo(a) - distanceTo(b));
       const [nearest] = mobs;
+      if (through !== null) {
+        const climb = groundTowards(mfBot, through);
+        if (climb !== null && isAnyAhead(own, through, mobs.map(e => e.position))) {
+          mfBot.look(Math.atan2(-Math.cos(through), -Math.sin(through)), 0, true).catch(() => {});
+          return stepTowards(mfBot, { angle: through, climbs: climb > 0 }, through);
+        }
+        through = null;
+      }
       if (!nearest) return standStill(mfBot);
       const ticksToNextBlow = Math.max(nextSwingAt - Date.now(), blows.immuneMs(nearest), 0) / TICK_MS;
       const tooClose = blows.isThrown(nearest) ? 0 : tooCloseAt(ticksToNextBlow);
@@ -184,6 +194,11 @@ export class DefendBehavior {
         opponents: mobs.map(e => ({ at: e.position, shoots: SHOOTERS.has(e.name ?? '') })),
         groundTowards: (angle, distance) => groundTowards(mfBot, angle, distance),
       });
+      if (step?.isThrough) {
+        through = step.angle;
+        shield.lower();
+        return;
+      }
       const isInReach = distanceTo(nearest) < MELEE_RANGE;
       if (isInReach || !step) lookAtMob(nearest);
       else mfBot.look(Math.atan2(-Math.cos(step.angle), -Math.sin(step.angle)), 0, true).catch(() => {});
@@ -383,6 +398,9 @@ export class DefendBehavior {
       }
       lastHealth = mfBot.health;
       if (runtime.leavingMoat || runtime.crossing) return swing(false);
+      // Half way past them any other plan is worse than getting to the other side
+      if (through !== null && !runtime.sheltered && !runtime.surfacing) return goAround();
+      through = null;
       if (++scanTick % (state === 'idle' ? WATCH_EVERY_TICKS : SCAN_EVERY_TICKS) === 0 || (isHurt && state === 'idle')) scan();
       const mob = threatId !== null ? mfBot.entities[threatId] : undefined;
       if (!mob || state === 'idle') return;
@@ -391,7 +409,7 @@ export class DefendBehavior {
     };
 
     // The entity list is reset on death, so the fight has to be forgotten too
-    const onDeath = (): void => { shield.forget(); isCornered = false; state = 'idle'; stance = ''; threatId = null; runtime.inCombat = false; runtime.isFighting = false; };
+    const onDeath = (): void => { shield.forget(); isCornered = false; through = null; state = 'idle'; stance = ''; threatId = null; runtime.inCombat = false; runtime.isFighting = false; };
 
     mfBot.on('physicsTick', tick);
     mfBot.on('death', onDeath);

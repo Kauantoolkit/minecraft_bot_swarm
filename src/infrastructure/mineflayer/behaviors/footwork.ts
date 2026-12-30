@@ -55,7 +55,12 @@ export interface Ring {
   groundTowards(angle: number, distance: number): number | null;
 }
 
-export interface Step { angle: number; climbs: boolean }
+export interface Step {
+  angle: number;
+  climbs: boolean;
+  /** With no ground left to give, the way is past all of them, and half way there is the worst place to change its mind. */
+  isThrough?: boolean;
+}
 
 export const bearing = (from: Vec3, to: Vec3): number => Math.atan2(to.z - from.z, to.x - from.x);
 
@@ -90,6 +95,11 @@ export function stepAround({ own, opponents, tooClose, lastAngle, groundTowards:
   if (isCharging) pull = distance > BITE_RANGE ? 1 : 0;
   else if (nearest.shoots && arc > ONE_SIDE) pull = distance < DODGING_RANGE ? -1 : 0;
   if (pull === 0 && (isCharging || isNarrow)) return null;
+  const towards = ({ angle }: { angle: number }) => Math.cos(angle - bearing(own, nearest.at));
+  if (pull < 0 && isNarrow && ways.length > 0 && ways.every(way => towards(way) > 0)) {
+    const { angle, rise } = ways.reduce((a, b) => (towards(b) > towards(a) ? b : a));
+    return { angle, climbs: rise! > 0, isThrough: true };
+  }
 
   let best: Step | null = null;
   let bestScore = -Infinity;
@@ -110,6 +120,11 @@ export function stepAround({ own, opponents, tooClose, lastAngle, groundTowards:
     best = { angle, climbs: rise! > 0 };
   }
   return best;
+}
+
+/** Whether any of them is still ahead that way, or so little behind that it bites whoever turns around. */
+export function isAnyAhead(own: Vec3, angle: number, mobs: readonly Vec3[]): boolean {
+  return mobs.some(({ x, z }) => (x - own.x) * Math.cos(angle) + (z - own.z) * Math.sin(angle) > -BITE_RANGE);
 }
 
 /** Goes one way while looking another. Only looking where it goes it runs. */
