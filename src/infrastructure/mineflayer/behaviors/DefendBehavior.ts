@@ -291,8 +291,9 @@ export class DefendBehavior {
       const isOutnumbered = !hasWeapon(mfBot) && crowd > standsUpTo(mfBot) * (friends + 1);
       // An archer in a cave is not worth leaving the stairs for, and on them there is no cover
       const isShotInMine = !!shooter && distanceTo(shooter) > FOOTWORK_RANGE && mineAround(mfBot.entity.position.floored()) !== null;
-      // A sword wins against two. Against a pack every blow taken is one more in reach
-      const pack = Math.max(company, threats.length);
+      // Against a pack every blow taken is one more in reach
+      // An arrow makes every archer around a suspect. The ones behind a wall are nobody to fight
+      const pack = Math.max(company, threats.filter(e => around.stepsFrom(e) < Infinity || isHitting(e) || canSee(mfBot, e)).length);
       const isPack = pack > (isFleeing ? 1 : standsUpTo(mfBot)) * (friends + 1);
       const isTooMuch = creeper || isOutgunned || isOutnumbered || isPack || isShotInMine || mfBot.health <= FLEE_HEALTH;
       // They got here before it knew where to go
