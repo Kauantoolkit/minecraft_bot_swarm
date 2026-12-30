@@ -16,7 +16,7 @@ import { huntersAround } from './hunters';
 import { runtimeOf } from './navigation';
 import { FLEE_HEALTH, pursuerFrom, pursuersAround, standsUpTo, Surroundings } from './threats';
 import { nearestHole, SEAL_BLOCKS } from './refuge';
-import { Shield, shieldOf } from './shield';
+import { Shield } from './shield';
 import { attackDelayMs, blowsSeenBy, equipBestWeapon, hasWeapon } from './weapons';
 
 /** With nobody around. Being hurt does not wait for it. */
@@ -172,10 +172,8 @@ export class DefendBehavior {
     const holdGround = (mob: Entity): void => {
       lookAtMob(mob);
       const ticksToNextBlow = Math.max(nextSwingAt - Date.now(), blows.immuneMs(mob), 0) / TICK_MS;
-      // Whoever hits the shield is pushed back by it
-      const holds = shieldOf(mfBot) !== null || blows.isThrown(mob);
-      const isMoving = keepDistance(mfBot, mob.position, holds ? 0 : tooCloseAt(ticksToNextBlow));
-      // Nobody walks at that pace behind a shield
+      const isMoving = keepDistance(mfBot, mob.position, blows.isThrown(mob) ? 0 : tooCloseAt(ticksToNextBlow));
+      // Nobody walks at that pace behind a shield, and standing behind it lets a group close in from all sides
       if (isMoving) shield.lower();
       else shield.raise();
     };
