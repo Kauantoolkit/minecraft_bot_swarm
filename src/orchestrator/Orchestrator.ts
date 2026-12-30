@@ -3,7 +3,7 @@ import { WorkerCommandAdapter } from '../worker/WorkerCommandAdapter';
 import { StorageCache } from '../infrastructure/storage/StorageCache';
 import { GlobalState, BotRecord, createGlobalState, applySnapshot } from './GlobalState';
 import { DEFENSES, ENCLOSURE, GoalKey, goalsOf, INDOOR_STAGES, NEED_PICKAXE, QUICK_JOBS } from './goals';
-import { taskForGoal } from './goalTasks';
+import { piecesInTurn, taskForGoal } from './goalTasks';
 import { CHEST_SLOTS, Stock } from './Stock';
 import { chestSpots, isAtBottom, isInsideWall } from '../domain/value-objects/BasePlan';
 import {
@@ -17,7 +17,7 @@ import { TerrainMap } from './TerrainMap';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 import {
-  countFood, countWhere, FOOD_RESERVE, hasStoneGear, ingotsFor, isEdible, isLog, missingFromSet, surplusOf, FILLERS,
+  countFood, countWhere, FOOD_RESERVE, hasStoneGear, ingotsFor, isEdible, isLog, isPickaxeForDiamond, missingFromSet, missingProtection, surplusOf, FILLERS,
 } from '../domain/value-objects/CarryPolicy';
 import { isNight, isTimeToReturn } from '../domain/value-objects/DayCycle';
 import { AT_SEA, MINE_ENDED, NO_TREES } from '../ipc/messages';
@@ -39,9 +39,7 @@ const RECOVER_DEPTH = 8; // further down it is in a cave, with whatever killed t
 const DEADLY_RADIUS = 24;
 /** For a pickaxe and the sticks of the other tools. */
 const LOGS_FOR_TOOLS = 3;
-const VALUABLES = new Set(['raw_iron', 'iron_ingot', 'coal']);
-/** How many bots the iron for armor goes to at a time: the size of a hunting pack. */
-const ARMED_FIRST = 4;
+const VALUABLES = new Set(['diamond', 'raw_iron', 'iron_ingot', 'coal']);
 const WOOD_TRIP = 16;
 /** By hand it is slow, and everybody waits for the first tools. */
 const FIRST_WOOD_TRIP = 8;
@@ -640,7 +638,7 @@ export class Orchestrator {
 
   /** One bot at the gate from before dusk to dawn, dressed in iron because skeletons shoot from outside. */
   private watchTask(rec: BotRecord, id: string, base: Base): TaskDescriptor | null {
-    if ((rec.timeOfDay ?? 0) < WATCH_FROM || !this.isEnclosed(base) || missingFromSet(rec.inventory).length > 0) return null;
+    if ((rec.timeOfDay ?? 0) < WATCH_FROM || !this.isEnclosed(base) || missingProtection(rec.inventory).length > 0) return null;
     if (rec.health < WATCH_HEALTH || this.busyAt(rec, base, (_, task) => task.type === 'keep_watch').length > 0) return null;
     return { id, type: 'keep_watch', params: { site: this.siteOf(base) } };
   }
@@ -1001,10 +999,15 @@ export class Orchestrator {
   private nextGoalTask(rec: BotRecord, id: string, base: Base, indoorsOnly = false): TaskDescriptor | null {
     const chests = this.reachableChestsOf(base);
     const members = this.membersOf(base);
-    const hasPickaxe = (m: BotRecord) => countWhere(m.inventory, name => name === 'iron_pickaxe') > 0;
+    const hasPickaxe = (m: BotRecord) => countWhere(m.inventory, isPickaxeForDiamond) > 0;
+    const hasDiamond = (m: BotRecord) => countWhere(m.inventory, name => name === 'diamond_pickaxe') > 0;
+    // Anybody else walks past the diamonds, so this one is always down there
+    const miner = members.find(hasPickaxe);
     const goals = goalsOf({
       members: members.length,
       ironPickaxes: members.filter(hasPickaxe).length,
+      diamondPickaxes: members.filter(hasDiamond).length,
+      ingotsToProtect: members.reduce((sum, m) => sum + ingotsFor(missingProtection(m.inventory)), 0),
       ingotsToOutfit: members.reduce((sum, m) => sum + ingotsFor(missingFromSet(m.inventory)), 0),
       chests: this.chestsOf(base).length,
       freeSlots: this.stock.freeSlots(chests),
@@ -1017,7 +1020,7 @@ export class Orchestrator {
 
     // Whoever knows the way down the mine goes on with it for as long as the base needs stone,
     // but not before using what is already in the chest
-    const isResumed = (key: GoalKey) => key === 'stone' && this.lastGoalOf.get(rec.botId) === key;
+    const isResumed = (key: GoalKey) => (key === 'stone' && this.lastGoalOf.get(rec.botId) === key) || (key === 'ore' && rec === miner);
     const isRepair = (key: GoalKey) => this.hasWall(base) && (DEFENSES as readonly GoalKey[]).includes(key);
     const turnOf = (key: GoalKey) => (QUICK_JOBS.has(key) || isRepair(key) ? 0 : isResumed(key) ? 1 : 2);
     goals.sort((a, b) => turnOf(a.key) - turnOf(b.key));
@@ -1028,15 +1031,17 @@ export class Orchestrator {
       const others = this.busyAt(rec, base, other => this.goalOf.get(other.botId) === key).length;
       if (others >= workers) continue;
       if (key === 'pickaxe' && hasPickaxe(rec)) continue;
+      if (key === 'diamond_pickaxe' && (hasDiamond(rec) || (miner && rec !== miner && !hasDiamond(miner)))) continue;
       // With no stone to be had, a moat dug by hand is still better than none
       const isGearComing = !this.setbacks.isResting(base.label, 'stone');
       if (NEED_GEAR.has(key) && !hasStoneGear(rec.inventory) && (key === 'food' || isGearComing)) continue;
       if (key === 'food' && (rec.health < HUNT_HEALTH || rec.timeOfDay > LAST_HUNT)) continue;
-      if (key === 'outfit' && !this.isNextToOutfit(rec, members)) continue;
       const task = this.gatheringTask(key, rec, id, base) ?? taskForGoal(key, {
         id, site: this.siteOf(base), chests, chestPos: this.resolveChest(rec, base),
         stock: this.stock, work: this.seen?.work ?? {}, isIndoors: indoorsOnly,
-        carried: matches => countWhere(rec.inventory, matches), freeFurnaces: this.freeFurnaces(base), missingPieces: missingFromSet(rec.inventory),
+        carried: matches => countWhere(rec.inventory, matches), freeFurnaces: this.freeFurnaces(base),
+        missingPieces: piecesInTurn(rec.inventory, members.map(m => m.inventory)),
+        othersWithoutShield: members.filter(m => m !== rec && missingFromSet(m.inventory).includes('shield')).length,
       });
       if (!task || (indoorsOnly && (!this.isIndoorTask(task) || (task.type === 'build' && !INDOOR_STAGES.has(key))))) continue;
       this.goalOf.set(rec.botId, key);
@@ -1075,14 +1080,6 @@ export class Orchestrator {
       return taskStatus === 'running' && task?.type === 'smelt' ? task.params.loads.map(load => load.furnace) : [];
     });
     return (this.seen?.furnaces ?? []).filter(spot => !used.some(other => this.positionKey(other) === this.positionKey(spot)));
-  }
-
-  /** The iron goes to a few until they have it all: one helmet each would leave nobody ready to fight. */
-  private isNextToOutfit(rec: BotRecord, members: BotRecord[]): boolean {
-    const missing = (m: BotRecord) => ingotsFor(missingFromSet(m.inventory));
-    if (missing(rec) === 0) return false;
-    const inLine = [...members].sort((a, b) => missing(a) - missing(b));
-    return inLine.indexOf(rec) < ARMED_FIRST || inLine.slice(0, ARMED_FIRST).every(m => missing(m) === 0);
   }
 
   private gatheringTask(key: GoalKey, rec: BotRecord, id: string, base: Base): TaskDescriptor | null {

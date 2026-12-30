@@ -16,7 +16,7 @@ const RECIPES: Array<[RegExp, Recipe]> = [
   [/_trapdoor$/, recipe(2, { planks: 6 })],
   [/_fence_gate$/, recipe(1, { planks: 2, sticks: 4 })],
   [/^torch$/, recipe(4, { sticks: 1 })],
-  [/^iron_pickaxe$/, recipe(1, { sticks: 2 })],
+  [/^(iron|diamond)_pickaxe$/, recipe(1, { sticks: 2 })],
   [/^iron_sword$/, recipe(1, { sticks: 1 })],
   [/^shield$/, recipe(1, { planks: 6 })],
   [/^furnace$/, recipe(1, { cobblestone: 8 })],

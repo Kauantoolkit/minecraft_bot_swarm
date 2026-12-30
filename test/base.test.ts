@@ -6,9 +6,9 @@ import {
 } from '../src/domain/value-objects/BasePlan';
 import { basePlan, judge, materialFor, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
 import { CATCHES, catchSpot, killRoom, springSpots } from '../src/domain/value-objects/Waterworks';
-import { countWhere, missingFromSet } from '../src/domain/value-objects/CarryPolicy';
+import { countWhere, hasStoneGear, missingFromSet } from '../src/domain/value-objects/CarryPolicy';
 import type { ItemSummary, StageWork } from '../src/ipc/messages';
-import { taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
+import { piecesInTurn, taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
 import { BaseStatus, DEFENSES, goalsOf } from '../src/orchestrator/goals';
 import { isHeadUnderWater } from '../src/infrastructure/mineflayer/behaviors/BreathBehavior';
 import { inletsOf } from '../src/infrastructure/mineflayer/behaviors/sealing';
@@ -140,7 +140,7 @@ const everything = (): Partial<Record<typeof STAGES[number], StageWork>> => {
   return work;
 };
 const base = (stored: ItemSummary[], over: Partial<BaseStatus> = {}): BaseStatus => ({
-  members: 6, ironPickaxes: 0, ingotsToOutfit: 100, chests: 1, freeSlots: 20, work: everything(), isClosed: false, isHarvested: true, litter: 0,
+  members: 6, ironPickaxes: 0, diamondPickaxes: 0, ingotsToProtect: 88, ingotsToOutfit: 100, chests: 1, freeSlots: 20, work: everything(), isClosed: false, isHarvested: true, litter: 0,
   stored: matches => countWhere(stored, matches), ...over,
 });
 const keys = (status: BaseStatus) => goalsOf(status).map(goal => goal.key);
@@ -210,7 +210,7 @@ const context = (stored: ItemSummary[], work: GoalContext['work'], bag: ItemSumm
   const stock = new Stock();
   stock.see(chest, stored, stored.length);
   return {
-    id: 't', site: { center: chest }, chests: [chest], chestPos: chest, stock, work, isIndoors: false, freeFurnaces: [], missingPieces: [],
+    id: 't', site: { center: chest }, chests: [chest], chestPos: chest, stock, work, isIndoors: false, freeFurnaces: [], missingPieces: [], othersWithoutShield: 0,
     carried: matches => countWhere(bag, matches),
   };
 };
@@ -220,16 +220,49 @@ const build = (stage: typeof STAGES[number], ctx: GoalContext) => {
   return task?.params ?? null;
 };
 
-test('the shield comes right after the sword, and nothing waits for its wood', () => {
-  const pieces = (iron: number, logs: number, bag: string[] = []) => {
+const bagOf = (...names: string[]) => names.map(name => ({ name, count: 1 }));
+const DRESSED = ['shield', 'iron_chestplate', 'iron_leggings', 'iron_helmet', 'iron_boots'];
+
+test('everybody gets a shield, a few get armor, and swords wait for the armor and pickaxes of all', () => {
+  const dressed = Array.from({ length: 4 }, () => bagOf(...DRESSED.slice(0, 2)));
+  const late = bagOf();
+  assert.deepEqual(piecesInTurn(late, [...dressed, late]), ['shield']);
+  assert.deepEqual(piecesInTurn(dressed[0], [...dressed, late]), DRESSED.slice(2));
+  const ready = bagOf(...DRESSED, 'iron_pickaxe');
+  assert.deepEqual(piecesInTurn(ready, [ready, bagOf(...DRESSED)]), []);
+  assert.deepEqual(piecesInTurn(ready, [ready, bagOf(...DRESSED, 'iron_pickaxe')]), ['iron_sword']);
+});
+
+test('one miner gets an iron pickaxe, the others after the armor, and three diamonds make a better one', () => {
+  const { light: _, ...work } = everything();
+  const asks = (over: Partial<BaseStatus>, diamonds = 0) =>
+    keys(base([{ name: 'iron_ingot', count: 9 }, { name: 'oak_log', count: 64 }, { name: 'diamond', count: diamonds }], { work, ...over }));
+  const first = asks({});
+  assert.ok(first.includes('pickaxe') && first.indexOf('pickaxe') < first.indexOf('outfit'));
+  assert.ok(!asks({ ironPickaxes: 1 }).includes('pickaxe'));
+  assert.ok(asks({ ironPickaxes: 1, ingotsToProtect: 0 }).includes('pickaxe'));
+  assert.ok(!asks({ ironPickaxes: 1 }, 2).includes('diamond_pickaxe') && asks({ ironPickaxes: 1 }, 3).includes('diamond_pickaxe'));
+  const task = taskForGoal('diamond_pickaxe', context([{ name: 'diamond', count: 3 }, { name: 'oak_log', count: 1 }], {}));
+  assert.ok(task?.type === 'make' && task.params.itemName === 'diamond_pickaxe');
+});
+
+test('an iron pickaxe is no replacement for the stone one', () => {
+  const others = ['stone_sword', 'stone_axe', 'stone_shovel'];
+  assert.ok(!hasStoneGear(bagOf(...others, 'iron_pickaxe')));
+  assert.ok(hasStoneGear(bagOf(...others, 'iron_pickaxe', 'stone_pickaxe')) && hasStoneGear(bagOf(...others, 'diamond_pickaxe')));
+});
+
+test('the shield comes first, also those of the others, and nothing waits for its wood', () => {
+  const pieces = (iron: number, logs: number, bag: string[] = [], othersWithoutShield = 0) => {
     const ctx = context([{ name: 'iron_ingot', count: iron }, { name: 'oak_log', count: logs }], {});
-    const task = taskForGoal('outfit', { ...ctx, missingPieces: missingFromSet(bag.map(name => ({ name, count: 1 }))) });
+    const task = taskForGoal('outfit', { ...ctx, othersWithoutShield, missingPieces: missingFromSet(bagOf(...bag)) });
     assert.ok(task === null || task.type === 'outfit');
     return task && { made: task.params.pieces, logs: task.params.supplies.filter(s => s.itemName === 'oak_log').reduce((sum, s) => sum + s.count, 0) };
   };
-  assert.deepEqual(pieces(3, 5), { made: ['iron_sword', 'shield'], logs: 3 });
-  assert.deepEqual(pieces(1, 5, ['iron_sword']), { made: ['shield'], logs: 3 });
-  assert.deepEqual(pieces(10, 1), { made: ['iron_sword', 'iron_chestplate'], logs: 1 });
+  assert.deepEqual(pieces(1, 5), { made: ['shield'], logs: 3 });
+  assert.deepEqual(pieces(9, 5), { made: ['shield', 'iron_chestplate'], logs: 3 });
+  assert.deepEqual(pieces(9, 5, ['iron_sword'], 5), { made: ['shield'], logs: 3 });
+  assert.deepEqual(pieces(10, 1, [], 5), { made: ['iron_chestplate', 'iron_sword'], logs: 1 });
 });
 
 test('builders take what a stage needs, and make it from what there is', () => {

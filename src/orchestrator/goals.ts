@@ -4,7 +4,7 @@ import { isEdible, isFuel, isLog, isRawFood } from '../domain/value-objects/Carr
 
 /** Stages of the base go by their own name. */
 export type GoalKey =
-  | Stage | 'food' | 'wood' | 'stone' | 'cook' | 'charcoal' | 'torches' | 'ore' | 'iron' | 'pickaxe' | 'bucket' | 'outfit' | 'harvest';
+  | Stage | 'food' | 'wood' | 'stone' | 'cook' | 'charcoal' | 'torches' | 'ore' | 'iron' | 'pickaxe' | 'diamond_pickaxe' | 'bucket' | 'outfit' | 'harvest';
 
 export interface Goal {
   key: GoalKey;
@@ -15,8 +15,11 @@ export interface Goal {
 /** What the colony knows about a base when it decides what to do next. */
 export interface BaseStatus {
   members: number;
-  /** Bots that already own an iron pickaxe. */
+  /** Bots that already own a pickaxe of iron, or a better one. */
   ironPickaxes: number;
+  diamondPickaxes: number;
+  /** Ingots it still takes for everybody to have shield and armor. */
+  ingotsToProtect: number;
   /** Ingots it still takes for everybody to have armor and sword. */
   ingotsToOutfit: number;
   chests: number;
@@ -44,8 +47,6 @@ export const ENCLOSURE: readonly Stage[] = ['yard', 'wall', 'gate', 'light'];
 export const INDOOR_STAGES: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'workshop', 'storage', 'light', 'wall', 'gate', 'roof']);
 
 export const COOKED_AT_ONCE = 8;
-/** One for each bot that fits in the mine, before the iron goes to armor. */
-const MINERS = 2;
 /** One for each side of the base. */
 const MAX_BUILDERS = 4;
 /** Less than this is not worth a trip around the wall. */
@@ -64,7 +65,7 @@ const isNamed = (...names: string[]) => (name: string) => names.includes(name);
 /**
  * What a base needs now, one stage after the other: a place and a chest, wood
  * and stone, table and furnace, light, cooked food, moat and wall, and then
- * iron: tools for the miners, armor and sword for everybody.
+ * iron: a pickaxe for one miner, a shield for everybody, armor, and the swords last.
  * Nothing is asked for before what it depends on, or past what the next stages use.
  */
 export function goalsOf(base: BaseStatus): Goal[] {
@@ -140,10 +141,10 @@ export function goalsOf(base: BaseStatus): Goal[] {
 
   want('iron', 1, rawIron >= 3 && hasFuel);
   want('bucket', 1, ingots >= 3 && buckets === 0 && lacks('water') && base.ironPickaxes > 0);
-  // These make the rest of the iron come faster
-  want('pickaxe', 1, ingots >= 3 && logs >= 1 && base.ironPickaxes < Math.min(MINERS, members));
-  want('outfit', 2, ingots >= 2 && logs >= 1 && base.ingotsToOutfit > 0);
-  want('pickaxe', 1, ingots >= 3 && logs >= 1 && base.ironPickaxes < members);
+  want('diamond_pickaxe', 1, stored(isNamed('diamond')) >= 3 && logs >= 1 && base.diamondPickaxes < members);
+  // Iron digs only the diamonds, so one miner with it is enough until nobody lacks a shield or armor
+  want('pickaxe', 1, ingots >= 3 && logs >= 1 && base.ironPickaxes < (base.ingotsToProtect > 0 ? 1 : members));
+  want('outfit', 2, ingots >= 1 && logs >= 1 && base.ingotsToOutfit > 0);
   const ironWanted = (members - base.ironPickaxes) * 3 + base.ingotsToOutfit + (buckets === 0 ? 3 : 0);
   want('ore', Math.max(2, members - 3), rawIron + ingots < ironWanted);
 

@@ -2,7 +2,7 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
-import { countFood, countWhere, isLog } from '../../../domain/value-objects/CarryPolicy';
+import { countFood, countWhere, isLog, isPickaxeForStone } from '../../../domain/value-objects/CarryPolicy';
 import { isKeptFree, isWayIn, siteNear } from '../sites';
 import { planksForSticks, recipeOf } from '../../../domain/value-objects/Recipes';
 import { isNight } from '../../../domain/value-objects/DayCycle';
@@ -81,7 +81,8 @@ export class SurvivalBehavior {
       ], true);
     }
 
-    const missing = STONE_TOOLS.filter(t => !this.has(mfBot, name => name.endsWith(t.itemName.replace('stone', '')) && !name.startsWith('wooden_')));
+    const missing = STONE_TOOLS.filter(t => !this.has(mfBot, name => name.endsWith(t.itemName.replace('stone', '')) && !name.startsWith('wooden_')
+      && (t.itemName !== 'stone_pickaxe' || isPickaxeForStone(name))));
     if (missing.length === 0) return;
 
     // All the stone comes from the mine of the base: until there is some, a wooden pickaxe is enough to work there
@@ -107,7 +108,7 @@ export class SurvivalBehavior {
   async replacePickaxe(domainBot: Bot): Promise<void> {
     const mfBot = this.require(domainBot);
     // A wooden one is still good for the stone of the others, which are all made together
-    if (this.has(mfBot, name => name.endsWith('_pickaxe'))) return;
+    if (this.has(mfBot, isPickaxeForStone)) return;
     const canMake = this.count(mfBot, 'cobblestone') >= 3 && this.count(mfBot, 'stick') >= 2 && this.count(mfBot, 'crafting_table') > 0;
     if (!canMake || Date.now() < (this.nextPickaxeAt.get(mfBot) ?? 0)) return;
     // Set before crafting, which also waits between steps and would come back here

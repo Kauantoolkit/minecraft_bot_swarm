@@ -69,7 +69,7 @@ export class GameBody implements Body {
     this.mfBot.stopDigging();
   }
 
-  /** The tool that digs a block the fastest, or null for the bare hand. */
+  /** The tool that digs a block the fastest without wearing iron out on stone, or null for the bare hand. */
   toolFor(state: number): Item | null { return this.bestToolFor(state, this.tools()).tool; }
 
   async place(cell: Vec3, against: Vec3): Promise<void> {
@@ -99,11 +99,14 @@ export class GameBody implements Body {
   private bestToolFor(state: number, tools: Item[]): { tool: Item | null; ticks: number } {
     const block = this.Block.fromStateId(state, 0) as unknown as {
       diggable: boolean;
+      harvestTools?: Record<number, boolean>;
       digTime(tool: number | null, creative: boolean, inWater: boolean, notOnGround: boolean, enchantments: unknown[], effects: object): number;
     };
     let best: { tool: Item | null; ticks: number } = { tool: null, ticks: Infinity };
     if (!block.diggable) return best;
-    for (const tool of [null, ...tools]) {
+    // Iron is for what stone cannot get: it breaks after 250 blocks, and stone costs nothing. Diamond lasts for everything
+    const isStoneEnough = tools.some(({ name, type }) => name === 'stone_pickaxe' && block.harvestTools?.[type]);
+    for (const tool of [null, ...tools.filter(({ name }) => !(isStoneEnough && name === 'iron_pickaxe'))]) {
       const ticks = Math.ceil(block.digTime(tool?.type ?? null, false, false, false, tool?.enchants ?? [], {}) / TICK_MS);
       if (ticks < best.ticks) best = { tool, ticks };
     }

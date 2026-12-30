@@ -52,25 +52,40 @@ export function countFood(items: CarriedItem[]): number {
   return countWhere(items, isEdible);
 }
 
+/** A pickaxe that gets diamonds. */
+export function isPickaxeForDiamond(name: string): boolean {
+  return /^(iron|diamond|netherite)_pickaxe$/.test(name);
+}
+
+/** A pickaxe to spend on stone. The one of iron is kept for what stone cannot get. */
+export function isPickaxeForStone(name: string): boolean {
+  return name.endsWith('_pickaxe') && name !== 'iron_pickaxe';
+}
+
 export function hasStoneGear(items: CarriedItem[]): boolean {
-  const owns = (tool: string) =>
-    items.some(i => i.name.endsWith(tool) && !i.name.startsWith('wooden_') && !i.name.startsWith('golden_'));
+  const owns = (tool: string) => items.some(({ name }) => name.endsWith(tool) && !name.startsWith('wooden_') && !name.startsWith('golden_')
+    && (tool !== '_pickaxe' || isPickaxeForStone(name)));
   return owns('_pickaxe') && owns('_sword') && owns('_axe') && owns('_shovel');
 }
 
 /** What a bot wears and wields to fight, and the ingots each piece takes. What helps most comes first. */
 export const IRON_SET: Record<string, number> = {
-  iron_sword: 2,
   shield: 1,
   iron_chestplate: 8,
   iron_leggings: 7,
   iron_helmet: 5,
   iron_boots: 4,
+  iron_sword: 2,
 };
 
 /** Pieces of the set a bot does not have, neither on nor in its bag. */
 export function missingFromSet(items: CarriedItem[]): string[] {
   return Object.keys(IRON_SET).filter(piece => !items.some(item => item.name === piece));
+}
+
+/** What keeps it alive. The sword is not in it: the stone one does until then. */
+export function missingProtection(items: CarriedItem[]): string[] {
+  return missingFromSet(items).filter(piece => piece !== 'iron_sword');
 }
 
 export function ingotsFor(pieces: string[]): number {

@@ -107,7 +107,7 @@ function isBlockAccessible(mfBot: MineflayerBot, pos: Vec3 | null): boolean {
 }
 
 /** Worth leaving the staircase for, when this close to it. */
-const ORES = new Set(['iron_ore', 'deepslate_iron_ore', 'coal_ore', 'deepslate_coal_ore']);
+const ORES = new Set(['diamond_ore', 'deepslate_diamond_ore', 'iron_ore', 'deepslate_iron_ore', 'coal_ore', 'deepslate_coal_ore']);
 const ORE_RANGE = 6;
 /** Coal is everywhere on the way down, and stopping for all of it keeps the mine from the iron. */
 const COAL_PER_TRIP = 8;
@@ -472,7 +472,7 @@ export class MiningBehavior {
     let dug = 0;
     for (const pos of positions) {
       const ore = mfBot.blockAt(pos);
-      // Iron takes a stone pickaxe. It stays there for whoever comes with one
+      // Iron takes a stone pickaxe, and diamond one of iron. It stays there for whoever comes with one
       if (!ore || !ORES.has(ore.name) || !hasToolFor(mfBot, ore)) continue;
       if (await this.safeDig(mfBot, username, pos, ore.name)) dug++;
       await lightUp(mfBot); // the ore can be on the wall of a cave

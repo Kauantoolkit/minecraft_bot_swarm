@@ -1,5 +1,5 @@
 import { Stage, STAGES } from '../domain/value-objects/Blueprint';
-import { IRON_SET, isLog, isRawFood } from '../domain/value-objects/CarryPolicy';
+import { CarriedItem, ingotsFor, IRON_SET, isLog, isPickaxeForDiamond, isRawFood, missingFromSet, missingProtection } from '../domain/value-objects/CarryPolicy';
 import type { FurnaceLoad, Inspection, SerializedSite, SerializedVec3, Supply, TaskDescriptor } from '../ipc/messages';
 import { buildTask } from './buildTask';
 import type { GoalKey } from './goals';
@@ -26,8 +26,10 @@ export interface GoalContext {
   isIndoors: boolean;
   /** Those that are standing and that nobody is using. */
   freeFurnaces: SerializedVec3[];
-  /** Armor and sword the bot does not have yet. */
+  /** Shield, armor and sword the bot does not have yet and whose turn has come. */
   missingPieces: string[];
+  /** Bots still without a shield. For the iron of one breastplate eight of them stop taking arrows. */
+  othersWithoutShield: number;
 }
 
 const isStage = (key: GoalKey): key is Stage => (STAGES as readonly string[]).includes(key);
@@ -69,6 +71,23 @@ function smelt(ctx: GoalContext, matches: (name: string) => boolean, atMost = ct
   return null;
 }
 
+/** How many bots the iron for armor goes to at a time: the size of a hunting pack. */
+const ARMED_FIRST = 4;
+
+/**
+ * What the iron may go to for this bot. A shield, any time. Armor goes to a few
+ * until they have it all: one helmet each would leave nobody ready to fight.
+ * The sword waits until nobody lacks armor or an iron pickaxe, which brings
+ * diamonds, while a stone sword does almost the same.
+ */
+export function piecesInTurn(own: CarriedItem[], everybody: CarriedItem[][]): string[] {
+  const missing = (items: CarriedItem[]) => ingotsFor(missingProtection(items));
+  const inLine = [...everybody].sort((a, b) => missing(a) - missing(b));
+  const isNext = inLine.indexOf(own) < ARMED_FIRST || inLine.slice(0, ARMED_FIRST).every(items => missing(items) === 0);
+  const isSwordNext = everybody.every(items => missing(items) === 0 && items.some(({ name }) => isPickaxeForDiamond(name)));
+  return missingFromSet(own).filter(piece => piece === 'shield' || (piece === 'iron_sword' ? isSwordNext : isNext));
+}
+
 /** For the sticks of the sword, and with the shield also for its planks. */
 const LOGS_FOR_SET = 1;
 const LOGS_WITH_SHIELD = 3;
@@ -78,7 +97,10 @@ function outfit(ctx: GoalContext): TaskDescriptor | null {
   let left = ctx.stock.count(ctx.chests, isNamed('iron_ingot'));
   const hasWood = ctx.stock.count(ctx.chests, isLog) >= LOGS_WITH_SHIELD;
   const pieces = ctx.missingPieces.filter(piece => {
-    if (IRON_SET[piece] > left || (piece === 'shield' && !hasWood)) return false;
+    const isShield = piece === 'shield';
+    // The others do not wait for wood, so without it nothing is set aside either
+    const setAside = isShield || !hasWood ? 0 : ctx.othersWithoutShield * IRON_SET.shield;
+    if (IRON_SET[piece] + setAside > left || (isShield && !hasWood)) return false;
     left -= IRON_SET[piece];
     return true;
   });
@@ -105,6 +127,7 @@ export function taskForGoal(key: GoalKey, ctx: GoalContext): TaskDescriptor | nu
     case 'cook':      return smelt(ctx, isRawFood);
     case 'iron':      return smelt(ctx, isNamed('raw_iron'));
     case 'pickaxe':   return make(ctx, 'iron_pickaxe', 1, allOf(iron(3), logs(1)), true);
+    case 'diamond_pickaxe': return make(ctx, 'diamond_pickaxe', 1, allOf(take(ctx, isNamed('diamond'), 3), logs(1)), true);
     case 'bucket':    return make(ctx, 'bucket', 1, iron(3));
     default:          return isStage(key) ? buildTask(ctx, key) : null; // the others are gathered outside
   }
