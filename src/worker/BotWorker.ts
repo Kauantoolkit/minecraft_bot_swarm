@@ -16,6 +16,7 @@ import { Bot } from '../domain/entities/Bot';
 import { MineflayerAdapter } from '../infrastructure/mineflayer/MineflayerAdapter';
 import { StorageBehavior } from '../infrastructure/mineflayer/behaviors/StorageBehavior';
 import { wornBy } from '../infrastructure/mineflayer/behaviors/armor';
+import { isWornOut } from '../infrastructure/mineflayer/behaviors/shield';
 import { TerrainScout } from '../infrastructure/mineflayer/TerrainScout';
 import { setSites, siteNear } from '../infrastructure/mineflayer/sites';
 import { DEFEND_RADIUS, TaskRunner, toSite, toVec3 } from '../tasks/TaskRunner';
@@ -89,6 +90,7 @@ function snapshot(): BotSnapshot {
   // The inventory only exists after login
   if (mfBot?.inventory) {
     for (const item of [...mfBot.inventory.items(), ...wornBy(mfBot)]) {
+      if (isWornOut(item)) continue; // as good as none: it is time to make another
       const existing = inventory.find(i => i.name === item.name);
       if (existing) existing.count += item.count;
       else inventory.push({ name: item.name, count: item.count });

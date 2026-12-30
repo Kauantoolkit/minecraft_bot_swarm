@@ -20,6 +20,7 @@ import { digInPeace, goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } fr
 import { digNiche, FALLING, leaveNiche, Niche } from './niche';
 import { fillCell, isSolid, STEPS } from './placement';
 import { findRefuge, hasTimeToDig, isStillGood, nearestHole, Refuge, SEAL_BLOCKS, SHELTER_DEPTH } from './refuge';
+import { isWornOut } from './shield';
 import { canCut, isAcrossWater, isTaken, isTrunk } from './trees';
 import { attackDelayMs, equipBestWeapon } from './weapons';
 
@@ -498,7 +499,7 @@ export class SurvivalBehavior {
   }
 
   private count(mfBot: MineflayerBot, itemName: string): number {
-    return countWhere(mfBot.inventory.items(), name => name === itemName);
+    return countWhere(mfBot.inventory.items().filter(item => !isWornOut(item)), name => name === itemName);
   }
 
   private has(mfBot: MineflayerBot, matches: (name: string) => boolean): boolean {
