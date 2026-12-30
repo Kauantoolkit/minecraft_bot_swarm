@@ -6,7 +6,7 @@ import {
 } from '../src/domain/value-objects/BasePlan';
 import { basePlan, judge, materialFor, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
 import { springSpot } from '../src/domain/value-objects/Waterworks';
-import { countWhere } from '../src/domain/value-objects/CarryPolicy';
+import { countWhere, missingFromSet } from '../src/domain/value-objects/CarryPolicy';
 import type { ItemSummary, StageWork } from '../src/ipc/messages';
 import { taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
 import { BaseStatus, DEFENSES, goalsOf } from '../src/orchestrator/goals';
@@ -202,6 +202,18 @@ const build = (stage: typeof STAGES[number], ctx: GoalContext) => {
   assert.ok(task === null || task.type === 'build');
   return task?.params ?? null;
 };
+
+test('the shield comes right after the sword, and nothing waits for its wood', () => {
+  const pieces = (iron: number, logs: number, bag: string[] = []) => {
+    const ctx = context([{ name: 'iron_ingot', count: iron }, { name: 'oak_log', count: logs }], {});
+    const task = taskForGoal('outfit', { ...ctx, missingPieces: missingFromSet(bag.map(name => ({ name, count: 1 }))) });
+    assert.ok(task === null || task.type === 'outfit');
+    return task && { made: task.params.pieces, logs: task.params.supplies.filter(s => s.itemName === 'oak_log').reduce((sum, s) => sum + s.count, 0) };
+  };
+  assert.deepEqual(pieces(3, 5), { made: ['iron_sword', 'shield'], logs: 3 });
+  assert.deepEqual(pieces(1, 5, ['iron_sword']), { made: ['shield'], logs: 3 });
+  assert.deepEqual(pieces(10, 1), { made: ['iron_sword', 'iron_chestplate'], logs: 1 });
+});
 
 test('builders take what a stage needs, and make it from what there is', () => {
   const ladders = build('ladders', context([{ name: 'spruce_log', count: 20 }], { ladders: { cells: 12, items: { ladder: 12 } } }));

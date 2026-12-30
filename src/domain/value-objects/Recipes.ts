@@ -18,6 +18,7 @@ const RECIPES: Array<[RegExp, Recipe]> = [
   [/^torch$/, recipe(4, { sticks: 1 })],
   [/^iron_pickaxe$/, recipe(1, { sticks: 2 })],
   [/^iron_sword$/, recipe(1, { sticks: 1 })],
+  [/^shield$/, recipe(1, { planks: 6 })],
   [/^furnace$/, recipe(1, { cobblestone: 8 })],
   [/^cobblestone_slab$/, recipe(6, { cobblestone: 3 })],
 ];

@@ -61,6 +61,7 @@ export function hasStoneGear(items: CarriedItem[]): boolean {
 /** What a bot wears and wields to fight, and the ingots each piece takes. What helps most comes first. */
 export const IRON_SET: Record<string, number> = {
   iron_sword: 2,
+  shield: 1,
   iron_chestplate: 8,
   iron_leggings: 7,
   iron_helmet: 5,

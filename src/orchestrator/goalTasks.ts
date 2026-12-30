@@ -69,15 +69,21 @@ function smelt(ctx: GoalContext, matches: (name: string) => boolean, atMost = ct
   return null;
 }
 
-/** As many pieces as the iron in the chests is enough for. */
-function outfit(ctx: GoalContext, logs: Supply[] | null): TaskDescriptor | null {
+/** For the sticks of the sword, and with the shield also for its planks. */
+const LOGS_FOR_SET = 1;
+const LOGS_WITH_SHIELD = 3;
+
+/** As many pieces as the iron in the chests is enough for. Without wood for the shield the others do not wait for it. */
+function outfit(ctx: GoalContext): TaskDescriptor | null {
   let left = ctx.stock.count(ctx.chests, isNamed('iron_ingot'));
+  const hasWood = ctx.stock.count(ctx.chests, isLog) >= LOGS_WITH_SHIELD;
   const pieces = ctx.missingPieces.filter(piece => {
-    if (IRON_SET[piece] > left) return false;
+    if (IRON_SET[piece] > left || (piece === 'shield' && !hasWood)) return false;
     left -= IRON_SET[piece];
     return true;
   });
   const ingots = pieces.reduce((sum, piece) => sum + IRON_SET[piece], 0);
+  const logs = take(ctx, isLog, pieces.includes('shield') ? LOGS_WITH_SHIELD : LOGS_FOR_SET);
   const supplies = allOf(take(ctx, isNamed('iron_ingot'), ingots), logs);
   return pieces.length > 0 && supplies ? { id: ctx.id, type: 'outfit', params: { pieces, supplies } } : null;
 }
@@ -93,7 +99,7 @@ export function taskForGoal(key: GoalKey, ctx: GoalContext): TaskDescriptor | nu
       return bucket && { id: ctx.id, type: 'flood_moat', params: { site: ctx.site, supplies: bucket } };
     }
     case 'harvest':   return { id: ctx.id, type: 'harvest_moat', params: { site: ctx.site, hasWater: !ctx.work.water } };
-    case 'outfit':    return outfit(ctx, logs(1));
+    case 'outfit':    return outfit(ctx);
     case 'torches':   return make(ctx, 'torch', 4, allOf(take(ctx, n => n === 'coal' || n === 'charcoal', 1), logs(1)));
     case 'charcoal':  return logs(4) && smelt(ctx, isLog, 2);
     case 'cook':      return smelt(ctx, isRawFood);
