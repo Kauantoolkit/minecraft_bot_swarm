@@ -11,13 +11,52 @@ const WEAPONS = [
   ...MATERIALS.map(m => `${m}_shovel`),
 ];
 
-/** Since 1.9 a swing only deals full damage after the weapon recharges. */
+const TICK_MS = 50;
+/** Swings a second that still deal full damage. The first that matches counts. */
+const SPEEDS: Array<[RegExp, number]> = [
+  [/_sword$/, 1.6],
+  [/^(wooden|stone)_axe$/, 0.8], [/^iron_axe$/, 0.9], [/_axe$/, 1],
+  [/_pickaxe$/, 1.2], [/_shovel$/, 1],
+];
+const FIST_SPEED = 4;
+/** Whoever was just hit takes nothing for half a second. */
+const IMMUNE_MS = 500;
+/** Pushed back and off its feet. */
+const THROWN_MS = 400;
+
+/** Since 1.9 a swing only deals full damage after the weapon recharges. The fist takes a quarter of a second. */
 export function attackDelayMs(mfBot: MineflayerBot): number {
-  const held = mfBot.heldItem?.name ?? '';
-  if (held.endsWith('_sword')) return 650;
-  if (held.endsWith('_axe')) return 1250;
-  if (held.endsWith('_pickaxe') || held.endsWith('_shovel')) return 900;
-  return 520; // whoever was just hit takes nothing for half a second
+  return rechargeTicks(mfBot.heldItem?.name) * TICK_MS;
+}
+
+export function rechargeTicks(held = ''): number {
+  return Math.ceil(20 / (SPEEDS.find(([pattern]) => pattern.test(held))?.[1] ?? FIST_SPEED));
+}
+
+/** What the server says about the blows each mob took. */
+export class Blows {
+  private readonly hurtAt = new WeakMap<Entity, number>();
+  private readonly dying = new WeakSet<Entity>();
+
+  constructor(mfBot: MineflayerBot) {
+    mfBot.on('entityHurt', mob => { this.hurtAt.set(mob, Date.now()); });
+    mfBot.on('entityDead', mob => { this.dying.add(mob); });
+  }
+
+  isThrown(mob: Entity): boolean { return this.sinceHurt(mob) < THROWN_MS; }
+  /** Until a blow does something to it again. */
+  immuneMs(mob: Entity): number { return Math.max(0, IMMUNE_MS - this.sinceHurt(mob)); }
+  /** It stays there falling over for a second, in front of the others. */
+  isDying(mob: Entity): boolean { return this.dying.has(mob); }
+
+  private sinceHurt(mob: Entity): number { return Date.now() - (this.hurtAt.get(mob) ?? 0); }
+}
+
+const blows = new WeakMap<MineflayerBot, Blows>();
+
+export function blowsSeenBy(mfBot: MineflayerBot): Blows {
+  if (!blows.has(mfBot)) blows.set(mfBot, new Blows(mfBot));
+  return blows.get(mfBot)!;
 }
 
 export function hasWeapon(mfBot: MineflayerBot): boolean {

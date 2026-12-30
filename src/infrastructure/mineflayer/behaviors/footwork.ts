@@ -6,6 +6,8 @@ import { isSolid } from './placement';
 /** A zombie hits from about 1.5 blocks and a player from 3: between the two only the bot hits. */
 const TOO_CLOSE = 2.4;
 const TOO_FAR = 2.9;
+const BITE_RANGE = 1.6;
+const WALK_PER_TICK = 0.12;
 export const HARMFUL =/water|lava|fire|cactus|magma|berry_bush|cobweb|wither_rose|powder_snow/;
 
 type Key = 'forward' | 'back' | 'left' | 'right';
@@ -19,13 +21,21 @@ const RETREATS: Array<{ keys: Key[]; angle: number }> = [
   { keys: ['right'], angle: -Math.PI / 2 },
 ];
 
+/**
+ * How close a mob may come before the bot gives ground: what it walks until the
+ * next blow pushes it back. Stepping back from every one ends with the back against a wall.
+ */
+export function tooCloseAt(ticksToNextBlow: number): number {
+  return Math.min(TOO_CLOSE, BITE_RANGE + WALK_PER_TICK * ticksToNextBlow);
+}
+
 /** Moves for one tick to stay where the bot reaches the mob and the mob does not reach it. */
-export function keepDistance(mfBot: MineflayerBot, mob: Vec3): void {
+export function keepDistance(mfBot: MineflayerBot, mob: Vec3, tooClose = TOO_CLOSE): void {
   const own = mfBot.entity.position;
   const distance = own.xzDistanceTo(mob);
   let pressed: Key[] = [];
   let isStep = false;
-  if (distance < TOO_CLOSE) {
+  if (distance < tooClose) {
     const away = Math.atan2(own.z - mob.z, own.x - mob.x);
     for (const { keys, angle } of RETREATS) {
       // Facing the mob, its left is counterclockwise seen from above, where z grows to the south

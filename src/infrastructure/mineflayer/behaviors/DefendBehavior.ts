@@ -11,12 +11,12 @@ import { isSolid } from './placement';
 import type { Pilot } from '../steering/Pilot';
 import { ts } from '../utils';
 import { HOSTILE_MOBS, AERIAL_MOBS, CREEPER_FLEE_RADIUS, SHOOTERS, SHOT_RANGE } from './constants';
-import { keepDistance, standStill, wayOut } from './footwork';
+import { keepDistance, standStill, tooCloseAt, wayOut } from './footwork';
 import { huntersAround } from './hunters';
 import { runtimeOf } from './navigation';
 import { FLEE_HEALTH, pursuerFrom, pursuersAround, standsUpTo, Surroundings } from './threats';
 import { nearestHole, SEAL_BLOCKS } from './refuge';
-import { attackDelayMs, equipBestWeapon, hasWeapon } from './weapons';
+import { attackDelayMs, blowsSeenBy, equipBestWeapon, hasWeapon } from './weapons';
 
 /** With nobody around. Being hurt does not wait for it. */
 const WATCH_EVERY_TICKS = 30;
@@ -78,6 +78,7 @@ export class DefendBehavior {
 
     const runtime = runtimeOf(mfBot);
     const steering = mfBot.pathfinder as unknown as Pilot;
+    const blows = blowsSeenBy(mfBot);
     const ignoredUntil = new Map<number, number>();
 
     let state: DefendState = 'idle';
@@ -130,23 +131,41 @@ export class DefendBehavior {
       meta.resumeCallback?.();
     };
 
-    const swingAt = (mob: Entity): void => {
-      if (Date.now() < nextSwingAt) return;
-      if (mob.position.distanceTo(mfBot.entity.position) > MELEE_RANGE) return;
+    const isThreat = (e: Entity): boolean => {
+      if (e.type !== 'player') return e.name !== undefined && HOSTILE_MOBS.has(e.name);
+      // Guards and hunters have their own way of dealing with players
+      const isHandled = !!meta.guardListener || runtime.prey === e.username;
+      return !isHandled && !!e.username && this.isEnemy(e.username);
+    };
+
+    const lookAtMob = (mob: Entity): void => {
+      mfBot.lookAt(mob.position.offset(0, (mob.height ?? 1.8) * 0.8, 0), true).catch(() => {});
+    };
+
+    /** Chosen again for every blow: who was the nearest one a moment ago has just been pushed away. */
+    const nearestInReach = (): Entity | null => {
+      const distanceTo = (e: Entity) => e.position.distanceTo(mfBot.entity.position);
+      return Object.values(mfBot.entities)
+        .filter(e => isThreat(e) && !blows.isDying(e) && distanceTo(e) < MELEE_RANGE)
+        .sort((a, b) => distanceTo(a) - distanceTo(b))[0] ?? null;
+    };
+
+    /** Without `turns` it pushes back what is in reach and keeps going the way out. */
+    const swing = (turns: boolean): void => {
+      // Half a tick early is on time: the clock and the ticks do not match exactly
+      if (Date.now() < nextSwingAt - TICK_MS / 2) return;
+      const mob = nearestInReach();
+      if (!mob) return;
       // Swinging before the weapon recharges deals almost no damage
       nextSwingAt = Date.now() + attackDelayMs(mfBot);
-      mfBot.lookAt(mob.position.offset(0, (mob.height ?? 1.8) * 0.8, 0), true).catch(() => {});
+      if (turns) lookAtMob(mob);
       mfBot.attack(mob);
     };
 
-    /** Pushes back what is in reach without turning to it, to keep going the way out. */
-    const hitOnTheWay = (): void => {
-      if (Date.now() < nextSwingAt) return;
-      const mob = Object.values(mfBot.entities)
-        .find(e => HOSTILE_MOBS.has(e.name ?? '') && e.position.distanceTo(mfBot.entity.position) < MELEE_RANGE);
-      if (!mob) return;
-      nextSwingAt = Date.now() + attackDelayMs(mfBot);
-      mfBot.attack(mob);
+    const holdGround = (mob: Entity): void => {
+      lookAtMob(mob);
+      const ticksToNextBlow = Math.max(nextSwingAt - Date.now(), blows.immuneMs(mob), 0) / TICK_MS;
+      keepDistance(mfBot, mob.position, blows.isThrown(mob) ? 0 : tooCloseAt(ticksToNextBlow));
     };
 
     const fleeFrom = (mob: Entity, isOpen: boolean): void => {
@@ -196,13 +215,6 @@ export class DefendBehavior {
       nextFleeAt = 0;
     };
 
-    const isThreat = (e: Entity): boolean => {
-      if (e.type !== 'player') return e.name !== undefined && HOSTILE_MOBS.has(e.name);
-      // Guards and hunters have their own way of dealing with players
-      const isHandled = !!meta.guardListener || runtime.prey === e.username;
-      return !isHandled && !!e.username && this.isEnemy(e.username);
-    };
-
     const scan = (): void => {
       if (runtime.surfacing) return;
       const now = Date.now();
@@ -231,7 +243,7 @@ export class DefendBehavior {
       // Whatever is hitting the bot is a threat, seen or not, ignored before or not
       const isHitting = (e: Entity) => now - hurtAt < HURT_MEMORY_MS && distanceTo(e) < MELEE_RANGE;
       const threats = Object.values(mfBot.entities)
-        .filter(e => isThreat(e) && e.isValid !== false)
+        .filter(e => isThreat(e) && e.isValid !== false && !blows.isDying(e))
         .filter(e => (ignoredUntil.get(e.id) ?? 0) < now || isHitting(e))
         // Going into the water after a mob is how bots drown
         .filter(e => isFleeing || distanceTo(e) < MELEE_RANGE || !isInWater(mfBot, e))
@@ -341,15 +353,12 @@ export class DefendBehavior {
       const isHurt = mfBot.health < lastHealth;
       if (isHurt) hurtAt = Date.now();
       lastHealth = mfBot.health;
-      if (runtime.leavingMoat || runtime.crossing) return hitOnTheWay();
+      if (runtime.leavingMoat || runtime.crossing) return swing(false);
       if (++scanTick % (state === 'idle' ? WATCH_EVERY_TICKS : SCAN_EVERY_TICKS) === 0 || (isHurt && state === 'idle')) scan();
       const mob = threatId !== null ? mfBot.entities[threatId] : undefined;
       if (!mob || state === 'idle') return;
-      if (state === 'attacking' && stance === 'close' && !runtime.sheltered && !runtime.surfacing) {
-        mfBot.lookAt(mob.position.offset(0, (mob.height ?? 1.8) * 0.8, 0), true).catch(() => {});
-        keepDistance(mfBot, mob.position);
-      }
-      swingAt(mob);
+      swing(state === 'attacking');
+      if (state === 'attacking' && stance === 'close' && !runtime.sheltered && !runtime.surfacing) holdGround(nearestInReach() ?? mob);
     };
 
     // The entity list is reset on death, so the fight has to be forgotten too
