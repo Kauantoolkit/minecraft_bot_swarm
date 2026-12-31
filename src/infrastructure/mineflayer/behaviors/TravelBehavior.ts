@@ -2,15 +2,13 @@ import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { MetaStore } from '../BotMeta';
-import { climbOut, isInPit, isOnBuiltGround, isUnderground } from './climb';
+import { comeUp, isUnderground } from './climb';
 import { goTo } from './navigation';
 import { reachLand } from './land';
 import { swimStraight } from './swimming';
 
 /** Shorter than the view distance, so the path is always planned over loaded terrain. */
 const LEG = 40;
-/** From farther than this the staircase of the base is not worth looking for. */
-const STAIRCASE_RANGE = 120;
 /** Directions to try when the straight one is blocked, in turns of a circle. */
 const DETOURS = [0, 1 / 8, -1 / 8, 1 / 4, -1 / 4, 3 / 8, -3 / 8];
 
@@ -42,13 +40,9 @@ export class TravelBehavior {
     const climb = Math.max(0, destination.y - mfBot.entity.position.y);
     const deadline = Date.now() + 60_000 + distance() * 1_000 + climb * 3_000;
     let detour = 0;
-    if (isOnBuiltGround(mfBot) || (isUnderground(mfBot) && distance() < STAIRCASE_RANGE)) {
-      // Deep in the mine, or in a cave next to it: the staircase is the way, not a tunnel towards the place
-      await goTo(mfBot, new goals.GoalNear(destination.x, destination.y, destination.z, radius), 90_000);
-    }
-    // A path that only looks at the map leads into caves and gets lost there
+    // A leg that only looks at the map leads from one cave to the next
     const leaveCave = async () => {
-      if (destination.y > mfBot.entity.position.y + 6 || isInPit(mfBot)) await climbOut(mfBot, destination);
+      if (destination.y > mfBot.entity.position.y + 6) await comeUp(mfBot);
     };
     await leaveCave(); // even right under the place
     while (distance() > radius) {

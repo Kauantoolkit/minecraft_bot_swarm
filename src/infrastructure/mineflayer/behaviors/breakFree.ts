@@ -2,7 +2,6 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { isBuiltGround } from '../sites';
-import { climbOut } from './climb';
 import { goTo, sleep, waitForPeace } from './navigation';
 import { isSolid } from './placement';
 import { cutOff } from './sealing';
@@ -15,7 +14,7 @@ const MAX_LAYERS = 12;
 
 /**
  * For a bot that is getting nowhere: walks away from where it is, and when there
- * is no way, digs itself down from a treetop or up from a hole. Throws when nothing works.
+ * is no way, digs itself down from a treetop. Throws when nothing works.
  */
 export async function breakFree(mfBot: MineflayerBot): Promise<void> {
   const from = mfBot.entity.position.clone();
@@ -23,7 +22,6 @@ export async function breakFree(mfBot: MineflayerBot): Promise<void> {
   // A path never opens rock next to water, so in a flooded pocket every wall is closed until the water is
   const feet = from.floored();
   if (isRoofed(mfBot, feet) && await cutOff(mfBot, [feet, feet.offset(0, 1, 0)], () => false) > 0 && await walkAway(mfBot, from)) return;
-  await climbOut(mfBot, from.offset(AWAY, 0, 0));
   await digDown(mfBot);
   if (await walkAway(mfBot, from)) return;
   throw new Error('No way out of here');

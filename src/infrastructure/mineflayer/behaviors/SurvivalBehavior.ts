@@ -2,7 +2,7 @@ import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
-import { countFood, countWhere, isLog, isPickaxeForStone } from '../../../domain/value-objects/CarryPolicy';
+import { countProvisions, countWhere, isLog, isPickaxeForStone } from '../../../domain/value-objects/CarryPolicy';
 import { isKeptFree, isWayIn, siteNear } from '../sites';
 import { planksForSticks, recipeOf } from '../../../domain/value-objects/Recipes';
 import { isNight } from '../../../domain/value-objects/DayCycle';
@@ -11,7 +11,7 @@ import { MetaStore } from '../BotMeta';
 import { CraftingBehavior } from './CraftingBehavior';
 import { InventoryBehavior } from './InventoryBehavior';
 import { MiningBehavior } from './MiningBehavior';
-import { climbOut, isInPit } from './climb';
+import { comeUp } from './climb';
 import { collectDrops } from './drops';
 import { wayOut } from './footwork';
 import { huntersAround, isHunted } from './hunters';
@@ -173,7 +173,7 @@ export class SurvivalBehavior {
       const logs = Math.ceil((needed - potential(stock)) / 4);
       const preferred = wood ? this.nearestLog(mfBot, name => planksOf(name) === wood) : null;
       const target = preferred ?? this.nearestLog(mfBot, isLog);
-      await climbOut(mfBot, mfBot.entity.position);
+      await comeUp(mfBot);
       if (target) await this.mining.collect(domainBot, target, logs).catch(err => this.rethrowIfCancelled(err));
       else heading = await this.walkOn(mfBot, heading);
     }
@@ -183,7 +183,7 @@ export class SurvivalBehavior {
   /** Walks until there is a tree in sight and returns the kind of wood. */
   async findWood(domainBot: Bot): Promise<string> {
     const mfBot = this.require(domainBot);
-    await climbOut(mfBot, mfBot.entity.position);
+    await comeUp(mfBot);
     let heading = Math.random() * Math.PI * 2;
     for (let leg = 0; leg < 6; leg++) {
       const wood = this.nearestLog(mfBot, isLog);
@@ -236,12 +236,12 @@ export class SurvivalBehavior {
   async hunt(domainBot: Bot, wanted: number, grounds: Vec3): Promise<void> {
     const mfBot = this.require(domainBot);
     const skipped = new Set<number>();
-    const startedWith = countFood(mfBot.inventory.items());
-    await climbOut(mfBot, grounds); // no animals live in caves
+    const startedWith = countProvisions(mfBot.inventory.items());
+    await comeUp(mfBot); // no animals live in caves
 
     for (let trips = 0; trips < 3;) {
       throwIfCancelled(mfBot);
-      if (countFood(mfBot.inventory.items()) >= wanted) return;
+      if (countProvisions(mfBot.inventory.items()) >= wanted) return;
       const prey = Object.values(mfBot.entities)
         .filter(e => e.name && ANIMALS.has(e.name) && !skipped.has(e.id))
         .filter(e => e.position.distanceTo(mfBot.entity.position) < HUNT_RANGE)
@@ -249,7 +249,7 @@ export class SurvivalBehavior {
         .filter(e => mfBot.blockAt(e.position)?.name !== 'water' && !isAcrossWater(mfBot, e.position))
         .sort((a, b) => a.position.distanceTo(mfBot.entity.position) - b.position.distanceTo(mfBot.entity.position))[0];
       if (!prey) {
-        await climbOut(mfBot, grounds);
+        await comeUp(mfBot);
         const farFromGrounds = mfBot.entity.position.xzDistanceTo(grounds) > HUNT_RANGE;
         if (trips === 0 && farFromGrounds) {
           await goTo(mfBot, new goals.GoalNearXZ(grounds.x, grounds.z, 8), 60_000);
@@ -261,7 +261,7 @@ export class SurvivalBehavior {
       }
       if (!(await this.kill(mfBot, prey.id))) skipped.add(prey.id);
     }
-    if (countFood(mfBot.inventory.items()) <= startedWith) throw new Error('No animals nearby');
+    if (countProvisions(mfBot.inventory.items()) <= startedWith) throw new Error('No animals nearby');
   }
 
   private async kill(mfBot: MineflayerBot, preyId: number): Promise<boolean> {
@@ -312,7 +312,6 @@ export class SurvivalBehavior {
       } finally {
         if (!roof) runtime.sheltered = false;
       }
-      if (!roof && isInPit(mfBot)) await climbOut(mfBot, mfBot.entity.position);
       // A random walk with monsters around may well be a walk into them
       if (!roof && !isHunted(mfBot, WANDER_CLEARANCE)) await this.wander(domainBot, mfBot.entity.position, 24);
     }
@@ -345,7 +344,7 @@ export class SurvivalBehavior {
       await sleep(300); // time to pick up the block of the roof
       await fillCell(mfBot, mfBot.entity.position.floored(), STEPS);
     }
-    if (isInPit(mfBot)) await climbOut(mfBot, roof);
+    await goTo(mfBot, new goals.GoalNear(roof.x, roof.y + 1, roof.z, 1), 30_000);
     console.log(`[Survival] ${domainBot.username}: left the shelter`);
   }
 

@@ -7,8 +7,8 @@ export interface CarriedItem {
 
 const GEAR = /(pickaxe|_axe|shovel|_hoe|sword|helmet|chestplate|leggings|boots|shield|bow|fishing_rod|shears)$/;
 
+/** Nothing raw: chicken is poison, and any other meat is worth three times as much out of the furnace. */
 const EDIBLE = new Set([
-  'beef', 'porkchop', 'mutton', 'chicken', 'rabbit', 'cod', 'salmon',
   'cooked_beef', 'cooked_porkchop', 'cooked_mutton', 'cooked_chicken', 'cooked_rabbit',
   'cooked_cod', 'cooked_salmon', 'bread', 'apple', 'carrot', 'baked_potato', 'potato',
   'sweet_berries', 'melon_slice', 'cookie', 'pumpkin_pie', 'golden_apple',
@@ -50,6 +50,11 @@ export function countWhere(items: CarriedItem[], matches: (name: string) => bool
 
 export function countFood(items: CarriedItem[]): number {
   return countWhere(items, isEdible);
+}
+
+/** Also what still has to be cooked: what a hunt brings back. */
+export function countProvisions(items: CarriedItem[]): number {
+  return countWhere(items, name => isEdible(name) || isRawFood(name));
 }
 
 /** A pickaxe that gets diamonds. */
