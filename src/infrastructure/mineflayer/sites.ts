@@ -1,6 +1,6 @@
 import { Vec3 } from 'vec3';
 import {
-  BaseSite, gateSpots, isAtEntrance, isEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isStairCell, isUnderYard, landingOf, mustNotBreak, mustNotPlace, safeFooting,
+  BaseSite, gateSpots, isAtEntrance, isEntrance, isInMoat, isInsideWall, isMoatEdge, isMoatJump, isNearAvenue, isStairCell, isUnderYard, landingOf, MineDoor, mineDoorAt, mineDoors, mustNotBreak, mustNotPlace, safeFooting,
 } from '../../domain/value-objects/BasePlan';
 import { basePlan } from '../../domain/value-objects/Blueprint';
 
@@ -24,6 +24,15 @@ export function gatesNear(pos: Vec3, range: number): Vec3[] {
 
 export function isGateSpot(pos: Vec3): boolean {
   return sites.some(site => gateSpots(site.center).some(spot => spot.equals(pos)));
+}
+
+/** Where the gates of the avenues of the mines go, as long as they are this close. */
+export function mineDoorsNear(pos: Vec3, range: number): MineDoor[] {
+  return sites.filter(site => pos.y < site.center.y).flatMap(site => mineDoors(site)).filter(({ gate }) => gate.distanceTo(pos) <= range);
+}
+
+export function isMineDoor(pos: Vec3): boolean {
+  return sites.some(site => mineDoorAt(site, pos)?.equals(pos));
 }
 
 /** On the way in, where no block is ever left, whatever for. */
@@ -51,6 +60,11 @@ export function isMoat(pos: Vec3): boolean {
 /** The base whose mine this is part of, if any. */
 export function mineAround(pos: Vec3): BaseSite | null {
   return sites.find(site => pos.y < site.center.y && isStairCell(site, pos)) ?? null;
+}
+
+/** The base whose avenues are the way out from here, if any. */
+export function avenueHome(pos: Vec3): BaseSite | null {
+  return sites.find(site => isNearAvenue(site, pos)) ?? null;
 }
 
 /** The way into the base from here, as long as nobody is closer to it than this bot. */

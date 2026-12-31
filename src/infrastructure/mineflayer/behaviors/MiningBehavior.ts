@@ -9,13 +9,14 @@ import { collectDrops } from './drops';
 import { digInPeace, goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { Progress } from './Progress';
 import { lightUp, shouldLight } from './lighting';
-import { isSolid } from './placement';
+import { isGate } from './gates';
+import { fillCell, isSolid } from './placement';
 import { cutOff, isLeaking, openingsAround, sealAround, shoreUp } from './sealing';
 import { canCut, GoalWithinReach, isAcrossWater, isTaken, isTrunk } from './trees';
 import { isBuiltGround } from '../sites';
-import { isLog } from '../../../domain/value-objects/CarryPolicy';
-import { BaseSite, isAtBottom, isStairCell, mineLength, mineStep } from '../../../domain/value-objects/BasePlan';
-import { MINE_ENDED } from '../../../ipc/messages';
+import { countWhere, FILLERS, isLog } from '../../../domain/value-objects/CarryPolicy';
+import { avenueLength, BaseSite, isAtBottom, isStairCell, mineDoorAt, mineLength, mineStep } from '../../../domain/value-objects/BasePlan';
+import { MINE_ENDED, NO_GATE } from '../../../ipc/messages';
 
 /** Called by mining loops when the inventory is full. Implementations deposit to a chest. */
 export type DepositFn = (bot: Bot) => Promise<void>;
@@ -109,6 +110,8 @@ function isBlockAccessible(mfBot: MineflayerBot, pos: Vec3 | null): boolean {
 /** Worth leaving the staircase for, when this close to it. */
 const ORES = new Set(['diamond_ore', 'deepslate_diamond_ore', 'iron_ore', 'deepslate_iron_ore', 'coal_ore', 'deepslate_coal_ore']);
 const ORE_RANGE = 6;
+/** Steps of the mine walked at once. */
+const STRETCH = 16;
 /** Coal is everywhere on the way down, and stopping for all of it keeps the mine from the iron. */
 const COAL_PER_TRIP = 8;
 const LOOSE = /sand$|gravel$/;
@@ -139,8 +142,6 @@ function requireToolToClear(mfBot: MineflayerBot, block: { name: string; harvest
   if (!mfBot.inventory.items().some(item => item.name.endsWith('_pickaxe'))) requireToolFor(mfBot, block);
 }
 
-/** Blocks spent on holes in one trip down. */
-const CAVERN = 24;
 const MISSING_BLOCK_LOG_COOLDOWN_MS = 15_000;
 /** After this many unreachable targets it is better to try somewhere else. */
 const MAX_FAILED_TARGETS = 6;
@@ -420,47 +421,98 @@ export class MiningBehavior {
     let dug = 0;
     let sealed = 0;
     let last: Vec3 | null = null;
+    let lastCells: Vec3[] = [];
+    let reached = 0;
+    let isOutOfBlocks = false;
     const isPlanned = (cell: Vec3) => cell.y >= site.center.y || isStairCell(site, cell);
     // A step with the cave in it is a hole like any other until its turn comes
-    const isOwn = (cell: Vec3) => isPlanned(cell) && (cell.y >= site.center.y || !isLeaking(mfBot, cell, isPlanned));
+    // An open mouth is closed at the mouth, never by filling the avenue in front of it
+    const isPlannedOrMouth = (cell: Vec3) => isPlanned(cell) || mineDoorAt(site, cell) !== null;
+    const isBehindGate = (cell: Vec3) => { const door = mineDoorAt(site, cell); return !!door && isGate(mfBot.blockAt(door)); };
+    const isOwn = (cell: Vec3) => isBehindGate(cell) || (isPlanned(cell) && (cell.y >= site.center.y || !isLeaking(mfBot, cell, isPlannedOrMouth)));
+    const door = avenueLength(site, lane);
+    const holes = new Set<string>();
+    for (let index = door; index < mineLength(site, lane); index++) for (const cell of mineStep(site, lane, index).cells) holes.add(cell.toString());
+    const isDug = (cell: Vec3) => isStairCell(site, cell) || holes.has(cell.toString());
+    // Except the one it is about to go on to: closing it only to dig it out right after was most of the work in a cave
+    const isOwnFrom = (index: number) => {
+      // Past the gate it is only a hole: nothing but its floor is closed, and what would flood it
+      if (index > door) return (cell: Vec3) => !cell.equals(mineStep(site, lane, index).feet.offset(0, -1, 0));
+      const ahead = index + 1 < mineLength(site, lane) ? mineStep(site, lane, index + 1).cells : [];
+      return (cell: Vec3) => ahead.some(other => other.equals(cell)) || isOwn(cell);
+    };
     // The first blocks out are earth, and what the base is waiting for is the stone
     const stone = () => mfBot.inventory.items().reduce((sum, i) => (i.name === 'cobblestone' ? sum + i.count : sum), 0);
     const carried = stone() - progress.gathered;
     for (let index = 0; index < mineLength(site, lane) && stone() - carried < count && !isInventoryFull(mfBot); index++) {
-      const { feet, cells } = mineStep(site, lane, index);
+      const { feet, cells: planned } = mineStep(site, lane, index);
+      const cells = planned.filter(cell => !isGate(mfBot.blockAt(cell)));
       const above = index > 0 ? mineStep(site, lane, index - 1).feet : null;
-      if (cells.some(cell => !mfBot.blockAt(cell)) && above) await this.standAt(mfBot, above, feet);
-      if (!cells.some(cell => isSolid(mfBot.blockAt(cell))) && openingsAround(mfBot, cells, isOwn).length === 0) {
+      if (cells.some(cell => !mfBot.blockAt(cell)) && above) {
+        await this.followLane(mfBot, site, lane, index - 1);
+        await this.standAt(mfBot, above, feet);
+      }
+      const isOpen = isOwnFrom(index);
+      const lacksGate = index === door && !isGate(mfBot.blockAt(feet));
+      if (!lacksGate && !cells.some(cell => isSolid(mfBot.blockAt(cell))) && openingsAround(mfBot, cells, isOpen).length === 0) {
         if (above && shouldLight(mfBot, above) && await this.standAt(mfBot, above, feet)) await lightUp(mfBot);
         continue;
       }
 
+      const gates = mfBot.inventory.items().filter(({ name }) => name.endsWith('_fence_gate')).map(({ name }) => name);
+      if (lacksGate && gates.length === 0) throw new Error(NO_GATE);
+      await this.followLane(mfBot, site, lane, index - 1);
       if (!await this.standAt(mfBot, above, feet) && !await this.rejoin(mfBot, site, lane, index)) {
         const { x, y, z } = mfBot.entity.position.floored();
         console.warn(`[Mining] ${domainBot.username}: no way from (${x}, ${y}, ${z}) to step ${index} of lane ${lane}, ${feet}`);
         throw new Error('Could not get to the mine');
       }
       // Before opening it, or the water would already be in; and after, for what gravel left when it fell
-      sealed += await cutOff(mfBot, cells, cell => isStairCell(site, cell));
-      if (openingsAround(mfBot, cells, isOwn).length > 0) await shoreUp(mfBot, feet);
-      sealed += await sealAround(mfBot, cells, isOwn);
+      sealed += await cutOff(mfBot, cells, isDug);
+      // Through a cave it takes floor, walls and roof. Without enough for all of it the way ends here, closed, until the next load
+      const openings = openingsAround(mfBot, cells, isOpen).length;
+      if (openings > 0 && countWhere(mfBot.inventory.items(), name => FILLERS.includes(name)) < openings + cells.length) {
+        isOutOfBlocks = true;
+        if (!last && above) { lastCells = mineStep(site, lane, index - 1).cells; reached = index - 1; }
+        break;
+      }
+      sealed += await sealAround(mfBot, cells, isOpen);
+      // Around a corner there can be nothing to put a wall against but the step itself
+      if (openingsAround(mfBot, cells, isOpen).length > 0) {
+        await shoreUp(mfBot, feet);
+        sealed += await sealAround(mfBot, cells, isOpen);
+      }
       dug += await this.clearStep(mfBot, cells);
-      sealed += await sealAround(mfBot, cells, isOwn);
-      if (!isSolid(mfBot.blockAt(feet.offset(0, -1, 0)))) {
-        // With a few blocks one goes back for more. When a whole load was not enough it is no hole, it is a cavern
-        throw new Error(sealed >= CAVERN ? `Could not close cave off at (${feet.x}, ${feet.y}, ${feet.z})` : 'No blocks left to go on through the cave');
+      sealed += await sealAround(mfBot, cells, isOpen);
+      if (!isSolid(mfBot.blockAt(feet.offset(0, -1, 0)))) throw new Error('Could not put a floor through the cave');
+      // Before going on, or what lives in there would come in while it works
+      if (lacksGate) {
+        if (!await fillCell(mfBot, feet, gates)) throw new Error('Could not put the gate of the tunnel');
+        sealed++;
       }
       await collectDrops(mfBot, feet, 3);
       progress.gathered = stone() - carried;
       await lightUp(mfBot);
       // On the way down the walls of the staircase stay whole: ore is for the tunnel, where the iron is
-      if (isAtBottom(site, feet)) dug += await this.digOresAround(mfBot, domainBot.username, feet);
+      if (isAtBottom(site, feet)) {
+        const ores = await this.digOresAround(mfBot, domainBot.username, feet);
+        dug += ores;
+        // The hole of an ore is nobody's tunnel, and what lives beyond it stays there
+        if (ores > 0 && index <= door && await goTo(mfBot, new goals.GoalBlock(feet.x, feet.y, feet.z), 15_000)) sealed += await sealAround(mfBot, cells, isOpen);
+      }
       last = feet;
+      lastCells = cells;
+      reached = index;
     }
-    // Back from the hole of the last ore: from here the way home is the staircase
-    if (last) await goTo(mfBot, new goals.GoalBlock(last.x, last.y, last.z), 15_000);
+    if (last) {
+      // Back from the hole of the last ore: from here the way home is the staircase
+      await goTo(mfBot, new goals.GoalBlock(last.x, last.y, last.z), 15_000);
+    }
+    // The cave stays out while nobody works here
+    if (reached < door) sealed += await sealAround(mfBot, lastCells, isOwn);
     console.log(`[Mining] ${domainBot.username}: ${dug} blocks out of the mine`);
     if (sealed > 0) console.log(`[Mining] ${domainBot.username}: closed ${sealed} holes in the mine`);
+    if (isOutOfBlocks && !last) throw new Error('No blocks left to go on through the cave');
     if (dug + sealed === 0) throw new Error(MINE_ENDED);
   }
 
@@ -478,6 +530,22 @@ export class MiningBehavior {
       await lightUp(mfBot); // the ore can be on the wall of a cave
     }
     return dug;
+  }
+
+  /**
+   * Down the staircase and along the avenue a stretch at a time. The way is known. Asked for
+   * the far end at once, the search runs out of time and settles for the dead end of
+   * another level that happens to be closer to it.
+   */
+  private async followLane(mfBot: MineflayerBot, site: BaseSite, lane: number, target: number): Promise<void> {
+    const distanceTo = (index: number) => mineStep(site, lane, index).feet.distanceTo(mfBot.entity.position);
+    if (target < STRETCH || distanceTo(target) < STRETCH) return;
+    let nearest = 0;
+    for (let index = 1; index <= target; index++) if (distanceTo(index) < distanceTo(nearest)) nearest = index;
+    for (let index = nearest; index < target; index += STRETCH) {
+      const { x, y, z } = mineStep(site, lane, index).feet;
+      if (!await goTo(mfBot, new goals.GoalNear(x, y, z, 1), 20_000)) return;
+    }
   }
 
   /** On the step above, or wherever it can get to the next one while there is no step yet. */
@@ -499,7 +567,7 @@ export class MiningBehavior {
       if (step < 0) continue;
       for (const cell of mineStep(site, lane, step).cells) {
         const block = mfBot.blockAt(cell);
-        if (block && isSolid(block) && mfBot.canDigBlock(block) && !isDangerousToOpen(mfBot, cell)) await this.clearCell(mfBot, cell);
+        if (block && isSolid(block) && !isGate(block) && mfBot.canDigBlock(block) && !isDangerousToOpen(mfBot, cell)) await this.clearCell(mfBot, cell);
       }
     }
     const above = index > 0 ? mineStep(site, lane, index - 1).feet : null;

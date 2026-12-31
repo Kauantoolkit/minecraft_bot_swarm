@@ -2,16 +2,19 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { gunzipSync } from 'zlib';
 import { Vec3 } from 'vec3';
+import { ATTIC_HEIGHT, chestHalves, chestSpots, FLOOR_HEIGHT, isPillar, isStairwell } from './BasePlan';
 
 /** In this order, because each one needs what comes before it. */
-export const STAGES = ['yard', 'workshop', 'storage', 'light', 'ladders', 'moat', 'wall', 'gate', 'roof', 'traps', 'waterworks', 'lining', 'water'] as const;
+export const STAGES = ['yard', 'workshop', 'storage', 'light', 'ladders', 'moat', 'wall', 'gate', 'roof', 'traps', 'waterworks', 'lining', 'water', 'upstairs', 'attic', 'storeroom'] as const;
 export type Stage = typeof STAGES[number];
 
 /**
  * What a cell can be filled with. Under the ground earth holds just as well as
- * stone, until there is stone to spare for the lining.
+ * stone, until there is stone to spare for the lining. Over the yard slabs keep
+ * the sky out, until somebody is going to walk on it.
  */
 export function materialFor({ name, at }: Pick<Part, 'name' | 'at'>, stage: Stage): string {
+  if (name === 'cobblestone' && stage === 'roof') return 'cobblestone_slab';
   return name === 'cobblestone' && at.y < 0 && stage !== 'lining' ? 'dirt' : name;
 }
 
@@ -25,6 +28,9 @@ const AFTER: Partial<Record<Stage, Stage[]>> = {
   waterworks: ['moat', 'ladders'],
   lining: ['moat', 'ladders', 'wall', 'roof'],
   water: ['moat', 'waterworks', 'lining'],
+  upstairs: ['yard', 'wall', 'roof', 'light'],
+  attic: ['upstairs'],
+  storeroom: ['upstairs', 'attic'],
 };
 
 /** The order of the work, the same for whoever gives it and for whoever does it. */
@@ -39,6 +45,10 @@ export interface Part {
   name: string;
   properties: Record<string, string>;
   stage: Stage;
+  /** A ladder or a torch is on it, and falls when it is taken out: any block that holds is left where it is. */
+  isHolding?: boolean;
+  /** The other half of this chest, which goes first. */
+  joins?: Vec3;
 }
 
 /** As much of a block of the world as it takes to compare it. */
@@ -92,7 +102,12 @@ export class Blueprint {
     for (const { at, name, properties } of [...this.cells.values()]) {
       const support = name === 'ladder' && this.cells.get(keyOf(at.minus(OUTWARD[properties.facing])));
       if (support) support.stage = 'ladders';
+      const holder = support || (name === 'torch' && this.cells.get(keyOf(at.offset(0, -1, 0))));
+      if (holder) holder.isHolding = true;
     }
+    const origin = new Vec3(0, 0, 0);
+    const first = chestSpots(origin);
+    chestHalves(origin).forEach((half, i) => { this.cells.get(keyOf(half))!.joins = first[i]; });
     this.parts = [...this.cells.values()];
     this.lowest = Math.min(...this.parts.map(({ at }) => at.y));
   }
@@ -116,14 +131,20 @@ function keyOf({ x, y, z }: Vec3): number { return ((x + 64) * 128 + (z + 64)) *
 function stageOf({ x, y, z }: Vec3, name: string): Stage {
   const radius = Math.max(Math.abs(x), Math.abs(z));
   if (name === 'water') return 'water';
-  if (name === 'chest') return 'storage';
-  if (name === 'torch') return 'light';
+  const isUpstairs = radius <= WALL && y > FLOOR_HEIGHT;
+  if (name === 'chest') return isUpstairs ? 'storeroom' : 'storage';
+  if (radius <= WALL && y === ATTIC_HEIGHT) return 'attic';
+  if (name === 'torch') return isUpstairs ? 'upstairs' : 'light';
   if (name === 'ladder') return 'ladders';
   if (name.endsWith('_trapdoor')) return 'traps';
   if (name.endsWith('_fence_gate')) return 'gate';
   if (/^(crafting_table|furnace)$/.test(name)) return 'workshop';
-  if (name === 'cobblestone_slab') return 'roof';
-  if (y >= 0) return radius === WALL && name !== 'air' ? 'wall' : radius <= YARD ? 'yard' : 'moat';
+  if (name === 'cobblestone_slab') return 'waterworks';
+  if (isStairwell(new Vec3(x, y, z))) return 'upstairs';
+  if (name === 'cobblestone' && y >= 0) return y === FLOOR_HEIGHT ? 'roof' : isUpstairs || radius <= YARD ? 'upstairs' : 'wall';
+  if (isUpstairs && y === ATTIC_HEIGHT - 1) return 'upstairs';
+  if (y < 0 && isPillar(new Vec3(x, 0, z))) return 'waterworks';
+  if (y >= 0) return radius <= YARD ? 'yard' : 'moat';
   if (radius <= YARD) return y === -1 && name !== 'air' ? 'yard' : 'waterworks';
   if (radius === WALL) return name === 'air' ? 'waterworks' : 'moat';
   // What is deeper than the springs is dug from down there
@@ -132,7 +153,7 @@ function stageOf({ x, y, z }: Vec3, name: string): Stage {
 
 /**
  * How a cell is: as planned, serving for now (earth where stone goes, until
- * there is stone to spare), or wrong.
+ * there is stone to spare; slabs over the yard, until it is a floor), or wrong.
  */
 export function judge(part: Part, block: Standing): 'right' | 'serves' | 'wrong' {
   const { name, properties } = part;
@@ -145,14 +166,20 @@ export function judge(part: Part, block: Standing): 'right' | 'serves' | 'wrong'
   if (name === 'water') return block.name === 'water' && Number(block.getProperties().level) === 0 ? 'right' : 'wrong';
   if (name === 'dirt') return block.boundingBox === 'block' ? 'right' : 'wrong';
   if (kindOf(block.name) !== kindOf(name)) {
+    if (part.stage === 'roof' && block.name === 'cobblestone_slab') return 'serves';
     const isGround = name === 'cobblestone' && part.at.y < 0 && Math.max(Math.abs(part.at.x), Math.abs(part.at.z)) <= BANK;
-    return isGround && isFullCube(block) && !FALLING.test(block.name) ? 'serves' : 'wrong';
+    return isGround && isFullCube(block) && !FALLING.test(block.name) ? (part.isHolding ? 'right' : 'serves') : 'wrong';
   }
   const own = block.getProperties();
+  // Turned to the side it cannot join the one next to it, and alone it is half a chest
+  if (name === 'chest') return isAcross(String(own.facing)) || (part.joins && own.type === 'single') ? 'wrong' : 'right';
   if (name.endsWith('_fence_gate')) return isAcross(String(own.facing)) === isAcross(properties.facing) ? 'right' : 'wrong';
   const matters = name === 'ladder' ? ['facing'] : name.endsWith('_slab') ? ['type'] : name.endsWith('_trapdoor') ? ['open', 'half'] : [];
   return matters.every(key => String(own[key]) === properties[key]) ? 'right' : 'wrong';
 }
+
+/** What replaces something that serves for now. */
+export function laterStageOf(part: Part): Stage { return part.stage === 'roof' ? 'upstairs' : 'lining'; }
 
 function isAcross(facing: string): boolean { return facing === 'east' || facing === 'west'; }
 

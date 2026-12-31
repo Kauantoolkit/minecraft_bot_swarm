@@ -1,12 +1,10 @@
 import { countWhere } from '../domain/value-objects/CarryPolicy';
 import type { ItemSummary, SerializedVec3, Supply } from '../ipc/messages';
 
-export const CHEST_SLOTS = 27;
-
 interface SeenChest {
   position: SerializedVec3;
   items: ItemSummary[];
-  usedSlots: number;
+  freeSlots: number;
 }
 
 const keyOf = (pos: SerializedVec3) => `${pos.x},${pos.y},${pos.z}`;
@@ -15,8 +13,8 @@ const keyOf = (pos: SerializedVec3) => `${pos.x},${pos.y},${pos.z}`;
 export class Stock {
   private readonly chests = new Map<string, SeenChest>();
 
-  see(position: SerializedVec3, items: ItemSummary[], usedSlots: number): void {
-    this.chests.set(keyOf(position), { position, items, usedSlots });
+  see(position: SerializedVec3, items: ItemSummary[], freeSlots: number): void {
+    this.chests.set(keyOf(position), { position, items, freeSlots });
   }
 
   /** Promised to somebody who is on the way: nobody else can count on it. The next look at the chest tells what is really there. */
@@ -34,7 +32,7 @@ export class Stock {
   }
 
   freeSlots(among: SerializedVec3[]): number {
-    return this.seen(among).reduce((total, chest) => total + CHEST_SLOTS - chest.usedSlots, 0);
+    return this.seen(among).reduce((total, chest) => total + chest.freeSlots, 0);
   }
 
   /** Where to get up to `count` items of the same matching kind, the one there is most of. */

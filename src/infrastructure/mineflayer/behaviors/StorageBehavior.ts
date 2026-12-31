@@ -30,7 +30,7 @@ function normalizeBlockPos(pos: Vec3): Vec3 {
   return new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
 }
 
-export type ChestSeenFn = (position: Vec3, items: ItemSummary[], usedSlots: number) => void;
+export type ChestSeenFn = (position: Vec3, items: ItemSummary[], freeSlots: number) => void;
 type Chest = Awaited<ReturnType<MineflayerBot['openContainer']>>;
 
 const BUILDING_STONE = 'cobblestone';
@@ -50,7 +50,7 @@ export class StorageBehavior {
   private close(chest: Chest, position: Vec3): void {
     const items = chest.containerItems();
     this.stoneSeen.set(position.toString(), countWhere(items, name => name === BUILDING_STONE));
-    this.onSeen(position, items.map(({ name, count }) => ({ name, count })), items.length);
+    this.onSeen(position, items.map(({ name, count }) => ({ name, count })), chest.inventoryStart - items.length);
     chest.close();
   }
 

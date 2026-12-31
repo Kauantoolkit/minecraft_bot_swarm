@@ -5,13 +5,16 @@ import type { Item } from 'prismarine-item';
 import { Vec3 } from 'vec3';
 import { Bot } from '../../../domain/entities/Bot';
 import { BaseSite, isInMoat } from '../../../domain/value-objects/BasePlan';
-import { basePlan, isReady, judge, materialFor, Part, Stage, STAGES } from '../../../domain/value-objects/Blueprint';
+import { basePlan, isReady, judge, laterStageOf, materialFor, Part, Stage, STAGES } from '../../../domain/value-objects/Blueprint';
+import { moatBottom } from '../../../domain/value-objects/Waterworks';
 import { countWhere } from '../../../domain/value-objects/CarryPolicy';
 import type { Inspection } from '../../../ipc/messages';
 import { MetaStore } from '../BotMeta';
 import { collectDrops } from './drops';
 import { applyItem } from './itemUse';
 import { goTo, runtimeOf, sleep, throwIfCancelled, waitForPeace } from './navigation';
+import { settleHand } from './placement';
+import type { ChestSeenFn } from './StorageBehavior';
 
 /** From the eyes to the nearest side of a block, as for any player. */
 const REACH = 4.3;
@@ -28,6 +31,10 @@ const ELBOW_ROOM = 3;
 /** On top of what the digging takes. */
 const ACT_MS = 2_500;
 const ANSWER_MS = 200;
+/** Taking everything out of a chest. */
+const EMPTYING_MS = 15_000;
+/** With less room in the bag it takes too many trips. */
+const ROOM_TO_EMPTY = 9;
 const CENTER_MS = 1_500;
 /** Clicking on these opens them. */
 const NO_SUPPORT = /chest|crafting_table|furnace|_fence_gate|_trapdoor|ladder|torch/;
@@ -40,7 +47,7 @@ const AROUND = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1,
 const FACING: Record<string, Vec3> = { east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0), south: new Vec3(0, 0, 1), north: new Vec3(0, 0, -1) };
 
 type Flaw = { part: Part; cell: Vec3; block: Block; stage: Stage };
-type Act = 'dig' | 'swap' | 'place' | 'open' | 'plug';
+type Act = 'dig' | 'swap' | 'place' | 'open' | 'plug' | 'empty';
 
 /**
  * Makes a base like its blueprint. There is one loop for everything: see what
@@ -48,6 +55,8 @@ type Act = 'dig' | 'swap' | 'place' | 'open' | 'plug';
  * What nobody built yet and what a creeper took are the same to it.
  */
 export class BuildBehavior {
+  constructor(private readonly onChestSeen: ChestSeenFn = () => {}) {}
+
   /** Null while part of the base is out of sight. */
   inspect(domainBot: Bot, site: BaseSite): Inspection | null {
     const mfBot = this.require(domainBot);
@@ -60,7 +69,12 @@ export class BuildBehavior {
       stage.cells++;
       if (name !== 'air' && actFor(flaw) !== 'open') stage.items[name] = (stage.items[name] ?? 0) + 1;
     }
-    const standing = (name: string) => basePlan().parts.filter(part => part.name === name).map(part => site.center.plus(part.at))
+    // The springs are there, but the current does not get everywhere
+    if (!work.water && !work.moat && !work.waterworks) {
+      const dry = moatBottom(site.center).filter(cell => mfBot.blockAt(cell)?.name !== 'water').length;
+      if (dry > 0) work.water = { cells: dry, items: {} };
+    }
+    const standing = (name: string) => basePlan().parts.filter(part => part.name === name && !part.joins).map(part => site.center.plus(part.at))
       .filter(cell => mfBot.blockAt(cell)?.name === name).map(({ x, y, z }) => ({ x, y, z }));
     const litter = Object.values(mfBot.entities).filter(({ name, position }) => name === 'item' && isInMoat(site, position.floored())).length;
     return { work, chests: standing('chest'), furnaces: standing('furnace'), litter };
@@ -111,7 +125,7 @@ export class BuildBehavior {
         const own = now.filter(flaw => !isTakenByOther(mfBot, flaw.cell));
         const next = nearby(mfBot, own.length > 0 ? own : now);
         if (next) {
-          if (await this.act(mfBot, next)) { done++; hasDug ||= /dig|swap/.test(actFor(next)); } else strike(next);
+          if (await this.act(mfBot, next)) { done++; hasDug ||= /dig|swap|empty/.test(actFor(next)); } else strike(next);
           continue;
         }
         if (hasDug) {
@@ -151,14 +165,16 @@ export class BuildBehavior {
     const digMs = digs ? block.digTime(tool?.type ?? null, false, false, false, tool?.enchants ?? []) : 0;
     const work = this.change(mfBot, flaw, act, tool);
     work.catch(() => {});
-    await Promise.race([work.catch(() => {}), sleep(digMs + ACT_MS)]);
+    await Promise.race([work.catch(() => {}), sleep(digMs + (act === 'empty' ? EMPTYING_MS : ACT_MS))]);
     if (digs && mfBot.targetDigBlock) mfBot.stopDigging();
     throwIfCancelled(mfBot);
     return mfBot.blockAt(cell)?.stateId !== block.stateId;
   }
 
   private async change(mfBot: MineflayerBot, { cell, part, block, stage }: Flaw, act: Act, tool: Item | null): Promise<void> {
-    if (act === 'dig' || act === 'swap') {
+    if (act === 'empty') {
+      await this.takeOut(mfBot, cell, block);
+    } else if (act === 'dig' || act === 'swap') {
       if (tool) await mfBot.equip(tool, 'hand');
       await mfBot.dig(block, true);
       // At once, or for the others it would be one more hole
@@ -169,6 +185,26 @@ export class BuildBehavior {
     } else {
       await put(mfBot, cell, act === 'plug' ? { ...part, name: 'dirt', properties: {} } : part, stage);
     }
+  }
+
+  /** A chest that stands the wrong way. It only goes once there is nothing left in it. */
+  private async takeOut(mfBot: MineflayerBot, cell: Vec3, block: Block): Promise<void> {
+    const chest = await mfBot.openContainer(block);
+    let left = Infinity;
+    try {
+      for (const { type, count } of chest.containerItems()) {
+        if (mfBot.inventory.emptySlotCount() === 0) break;
+        await chest.withdraw(type, null, count);
+      }
+    } catch {
+      // It did not fit after all: what counts is what is left
+    } finally {
+      const items = chest.containerItems();
+      left = items.length;
+      this.onChestSeen(cell, items.map(({ name, count }) => ({ name, count })), chest.inventoryStart - items.length);
+      chest.close();
+    }
+    if (left === 0) await mfBot.dig(block, true);
   }
 
   private require(domainBot: Bot): MineflayerBot {
@@ -197,7 +233,7 @@ function flawsOf(mfBot: MineflayerBot, { center }: BaseSite): Flaw[] | null {
     const verdict = judge(part, kind);
     if (verdict === 'right') continue;
     const block = mfBot.blockAt(cell)!;
-    flaws.push({ part, cell, block, stage: verdict === 'serves' ? 'lining' : part.stage });
+    flaws.push({ part, cell, block, stage: verdict === 'serves' ? laterStageOf(part) : part.stage });
   }
   return flaws;
 }
@@ -208,7 +244,8 @@ function isStill(block: Block): boolean { return isLiquid(block) && Number(block
 function actFor({ part, block, stage }: Flaw): Act {
   if (part.name === 'air') return isLiquid(block) ? 'plug' : 'dig';
   if (part.name.endsWith('_trapdoor') && block.name.endsWith('_trapdoor') && block.getProperties().half === part.properties.half) return 'open';
-  if (stage === 'lining') return 'swap';
+  if (stage !== part.stage) return 'swap';
+  if (part.name === 'chest' && block.name === 'chest') return 'empty';
   if (block.boundingBox === 'block' && !isLiquid(block)) return 'dig';
   if (part.name === 'water') return 'place';
   // Grass and snow make way by themselves; a torch or a flower does not
@@ -233,9 +270,10 @@ function canDo(mfBot: MineflayerBot, flaw: Flaw): boolean {
   switch (actFor(flaw)) {
     case 'open': return true;
     case 'plug': return isStill(block) && !!itemFor(mfBot, { ...part, name: 'dirt' }, stage);
+    case 'empty': return mfBot.inventory.emptySlotCount() >= ROOM_TO_EMPTY;
     case 'swap':
     case 'dig': {
-      if (stage === 'lining' && !itemFor(mfBot, part, stage)) return false;
+      if (stage !== part.stage && !itemFor(mfBot, part, stage)) return false;
       if (!block.diggable) return false;
       return !AROUND.some(side => isLiquid(mfBot.blockAt(cell.plus(side))) && !isInTheWater(part, side));
     }
@@ -250,11 +288,17 @@ function isInTheWater({ at }: Part, side: Vec3): boolean {
 }
 
 /** The block to click on, and which side of it. */
-function supportFor(mfBot: MineflayerBot, cell: Vec3, { name, properties }: Part): Vec3 | null {
+function supportFor(mfBot: MineflayerBot, cell: Vec3, { at, name, properties, joins }: Part): Vec3 | null {
   const holds = (side: Vec3) => {
     const block = mfBot.blockAt(cell.plus(side));
     return !!block && block.boundingBox === 'block' && !NO_SUPPORT.test(block.name);
   };
+  if (joins) {
+    const half = mfBot.blockAt(cell.plus(joins).minus(at));
+    const own = half?.name === 'chest' ? half.getProperties() : null;
+    return own?.type === 'single' && FACING[String(own.facing)].x === 0 ? joins.minus(at) : null;
+  }
+  if (name === 'torch' && mfBot.blockAt(cell.offset(0, -1, 0))?.name.endsWith('_slab')) return null; // it would fall off
   if (name === 'torch' || name === 'water') return holds(AROUND[0]) ? AROUND[0] : null;
   if (name === 'ladder' || name.endsWith('_trapdoor')) {
     const side = FACING[properties.facing].scaled(-1);
@@ -281,7 +325,20 @@ async function put(mfBot: MineflayerBot, cell: Vec3, part: Part, stage: Stage): 
     _placeBlockWithOptions(reference: unknown, face: Vec3, options: object): Promise<void>;
   };
   const half = part.properties.type ?? part.properties.half;
-  await place(support, side.scaled(-1), { swingArm: 'right', half, forceLook: true });
+  const held = item.count;
+  // Crouching, a chest joins the one it is put against instead of opening it
+  if (part.joins) mfBot.setControlState('sneak', true);
+  // The server turns them by where it last heard the bot was looking
+  if (part.name === 'chest' || part.name.endsWith('_fence_gate')) {
+    await mfBot.lookAt(cell.offset(0.5, 0, 0.5), true);
+    await sleep(ANSWER_MS);
+  }
+  try {
+    await place(support, side.scaled(-1), { swingArm: 'right', half, forceLook: true });
+  } finally {
+    if (part.joins) mfBot.setControlState('sneak', false);
+  }
+  await settleHand(mfBot, held);
 }
 
 /**
@@ -325,7 +382,9 @@ function isWorkable(flaw: Flaw, x: number, y: number, z: number): boolean {
   if (reachFrom(x, y, z, cell) > REACH) return false;
   const act = actFor(flaw);
   if (act === 'dig' || act === 'swap') return !(cell.y < y && overlaps(x, y - 0.5, z, cell)); // not the ground under the feet
-  if (act === 'open') return true;
+  if (act === 'open' || act === 'empty') return true;
+  // A chest turns its front to whoever puts it down
+  if (part.name === 'chest' && !part.joins && Math.abs(cell.z + 0.5 - z) < Math.abs(cell.x + 0.5 - x) + 0.5) return false;
   if (part.name !== 'torch' && overlaps(x, y, z, cell)) return false;
   // A gate turns to whoever hangs it
   return !part.name.endsWith('_fence_gate') || Math.abs(cell.x + 0.5 - x) > Math.abs(cell.z + 0.5 - z) + 0.5;

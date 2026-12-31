@@ -11,6 +11,8 @@ import { goTo, sleep, throwIfCancelled, waitForPeace } from './navigation';
 import { placeNearby } from './placement';
 
 const CONFIRM_TIMEOUT_MS = 2_000;
+/** For what was left in the grid to be back before it counts what it has. */
+const INVENTORY_SYNC_MS = 100;
 /** Close enough to walk to the table of the base instead of placing another. */
 const SHARED_TABLE_RANGE = 24;
 /** With no table at hand, the walk is still shorter than getting wood for another. */
@@ -47,6 +49,8 @@ export class CraftingBehavior {
 
     let table: Block | null = null;
     let isShared = false;
+    this.closeInventory(mfBot);
+    await sleep(INVENTORY_SYNC_MS);
     try {
       for (const { itemName, count } of orders) {
         const target = this.countOf(mfBot, itemName) + count;
@@ -65,7 +69,7 @@ export class CraftingBehavior {
           if (!recipe) throw new Error(`Missing ingredients for ${itemName}`);
 
           const before = this.countOf(mfBot, itemName);
-          await mfBot.craft(recipe, 1, inHand ? undefined : table!);
+          await this.craftOnce(mfBot, recipe, inHand ? undefined : table!);
           // The server confirms the new items a little later
           const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
           while (this.countOf(mfBot, itemName) <= before) {
@@ -130,11 +134,29 @@ export class CraftingBehavior {
     return mfBot.recipesFor(item.id, null, 1, table)[0];
   }
 
+  /**
+   * Mineflayer never closes the inventory. A piece left in its grid by a craft that
+   * went wrong spoils every one after it, and swallows what they put in.
+   */
+  private async craftOnce(mfBot: MineflayerBot, recipe: Recipe, table?: Block): Promise<void> {
+    try {
+      await mfBot.craft(recipe, 1, table);
+    } finally {
+      if (!table) this.closeInventory(mfBot);
+    }
+  }
+
+  /** The server gives back what was in the grid and in the hand. */
+  private closeInventory(mfBot: MineflayerBot): void {
+    (mfBot as unknown as { _client: { write(name: string, params: object): void } })._client.write('close_window', { windowId: 0 });
+    mfBot.inventory.selectedItem = null;
+  }
+
   private async placeTable(mfBot: MineflayerBot): Promise<Block> {
     if (this.countOf(mfBot, 'crafting_table') === 0) {
       const recipe = this.recipeFor(mfBot, 'crafting_table', null);
       if (!recipe) throw new Error('Missing planks for a crafting table');
-      await mfBot.craft(recipe, 1);
+      await this.craftOnce(mfBot, recipe);
     }
     return placeNearby(mfBot, 'crafting_table');
   }

@@ -6,7 +6,8 @@ import { Bot } from '../../../domain/entities/Bot';
 import { MetaStore } from '../BotMeta';
 import { createMovements } from '../physics/PhysicsPatch';
 import { moatTop } from '../../../domain/value-objects/BasePlan';
-import { entranceBefore, footingFor, isBehindWallFrom, isMoat, mineAround } from '../sites';
+import { avenueHome, entranceBefore, footingFor, isBehindWallFrom, isMineDoor, isMoat, mineAround, mineDoorsNear } from '../sites';
+import { isGate } from './gates';
 import { isSolid } from './placement';
 import type { Pilot } from '../steering/Pilot';
 import { ts } from '../utils';
@@ -36,6 +37,8 @@ const SAME_LEVEL = 1.5;
 const PACK_RANGE = 20;
 /** Further than this, running home is a longer way than getting away. */
 const HOME_RANGE = 48;
+/** Right behind the gate of a tunnel, where who comes after the bot can still get in. */
+const DOORSTEP = 3;
 /** Further than it fights from: the second one arrives in the middle of the fight with the first. */
 const CROWD_RANGE = 20;
 const FRIEND_RANGE = 12;
@@ -95,6 +98,8 @@ export class DefendBehavior {
     let isCornered = false;
     /** Ways to get away that turned out not to be there. */
     let triedExits = 0;
+    /** Behind the gate of a tunnel, once it is running there. */
+    let intoAvenue: goals.Goal | null = null;
     let scanTick = 0;
     /** The ones it goes around, and the way it is going. */
     let opponents: Entity[] = [];
@@ -219,11 +224,19 @@ export class DefendBehavior {
       movements.allowSprinting = true;
       mfBot.pathfinder.setMovements(movements);
 
-      // Out of the mine by the stairs: any other way out of there is into the caves
+      // Out of the mine by the avenue it came from: closed on every side, and with a gate behind it
       const exits: goals.Goal[] = [];
-      const mine = mineAround(own.floored());
+      const mine = avenueHome(own.floored());
       if (mine && mob.position.y <= own.y + SAME_LEVEL) {
         const { x, y, z } = mine.center;
+        // Through the gate first, and clear of it for it to close. The way home is long, and nobody works it out with a zombie at the heels
+        const range = mineAround(own.floored()) ? DOORSTEP : HOME_RANGE;
+        const doors = mineDoorsNear(own, range).filter(({ gate }) => isGate(mfBot.blockAt(gate)));
+        const [door] = doors.sort((a, b) => a.gate.distanceTo(own) - b.gate.distanceTo(own));
+        if (door && !door.inside.equals(own.floored())) {
+          intoAvenue = new goals.GoalBlock(door.inside.x, door.inside.y, door.inside.z);
+          exits.push(intoAvenue);
+        }
         exits.push(new goals.GoalNear(x, y, z, 3));
       }
 
@@ -258,6 +271,10 @@ export class DefendBehavior {
       // Creepers are never worth fighting: ignored from afar, and once the bot
       // starts to run it only stops well out of reach
       const isFleeing = state === 'fleeing';
+      // In the doorway nobody seems to be after it any more, and stopping there keeps the gate from closing
+      const isEntering = isFleeing && intoAvenue !== null && mfBot.pathfinder.goal === intoAvenue && mfBot.pathfinder.isMoving();
+      const ownCell = mfBot.entity.position.floored();
+      if (isEntering && (isMineDoor(ownCell) || mineAround(ownCell))) return;
       const margin = isFleeing ? FLEE_MARGIN : 0;
       const creeperRange = CREEPER_FLEE_RADIUS + margin;
       const isShotAt = state !== 'idle' || now - hurtAt < HURT_MEMORY_MS || !hasWeapon(mfBot);

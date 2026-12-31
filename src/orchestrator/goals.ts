@@ -36,15 +36,15 @@ export interface BaseStatus {
 }
 
 /** Seconds of work at the yard with what is in the chest, and everybody gains from it. */
-export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['ladders', 'yard', 'workshop', 'storage', 'light', 'torches', 'charcoal']);
+export const QUICK_JOBS: ReadonlySet<GoalKey> = new Set<GoalKey>(['ladders', 'yard', 'workshop', 'storage', 'light', 'torches', 'charcoal', 'outfit', 'cook']);
 /** Digging stone, which by hand takes for ever and drops nothing. */
-export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore', 'waterworks', 'lining']);
+export const NEED_PICKAXE: ReadonlySet<GoalKey> = new Set<GoalKey>(['stone', 'moat', 'ore', 'waterworks', 'lining', 'upstairs']);
 /** What closes the base. While any of it is missing everybody in there is in danger. */
 export const DEFENSES: readonly Stage[] = ['yard', 'ladders', 'moat', 'wall', 'gate', 'roof', 'traps', 'light'];
 /** With these up a night at home is better than one in a hole outside. The roof is work for that night. */
 export const ENCLOSURE: readonly Stage[] = ['yard', 'wall', 'gate', 'light'];
 /** Those that can be built from behind the wall. */
-export const INDOOR_STAGES: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'workshop', 'storage', 'light', 'wall', 'gate', 'roof']);
+export const INDOOR_STAGES: ReadonlySet<GoalKey> = new Set<GoalKey>(['yard', 'workshop', 'storage', 'light', 'wall', 'gate', 'roof', 'storeroom']);
 
 export const COOKED_AT_ONCE = 8;
 /** One for each side of the base. */
@@ -93,6 +93,7 @@ export function goalsOf(base: BaseStatus): Goal[] {
   }
 
   const food = stored(isEdible);
+  const raw = stored(isRawFood);
   const logs = stored(isLog);
   const stone = stored(isNamed('cobblestone'));
   const coal = stored(isNamed('coal', 'charcoal'));
@@ -104,7 +105,8 @@ export function goalsOf(base: BaseStatus): Goal[] {
   const isLit = !lacks('light');
   const hasFuel = stored(isFuel) >= 6;
 
-  want('storage', 1, base.freeSlots < 8 && logs >= 3);
+  // Until there is a wall the wood is for other things
+  want('storage', 1, (base.isClosed || base.freeSlots < 8) && logs >= 3);
   want('workshop', 1, hasTable ? !hasFurnace && stone >= 8 : logs >= 1);
   want('light', 1, torches >= TORCHES);
   want('torches', 1, !isLit && torches < TORCHES && coal >= 1 && logs >= 1);
@@ -112,9 +114,10 @@ export function goalsOf(base: BaseStatus): Goal[] {
   // One down in the mine, one at the trees and the others at the moat, until there is a furnace and light.
   // Everybody starts with a full stomach, so the food can wait
   want('stone', isLit ? 2 : 1, stone < 24);
-  want('food', Math.ceil(members / 4), hasFurnace && food < members * 2);
+  want('food', Math.ceil(members / 4), hasFurnace && food + raw < members * 2);
   want('wood', isLit ? 2 : 1, logs < 16);
-  want('cook', 1, hasFurnace && hasFuel && stored(isRawFood) >= COOKED_AT_ONCE);
+  // Nobody eats it raw, so with nothing else to eat even one piece is worth the fire
+  want('cook', 1, hasFurnace && stored(isFuel) >= 1 && raw >= (food < members ? 1 : COOKED_AT_ONCE));
   want('ladders', 1, logs >= 2);
   if (!isLit) {
     want('moat', 2, true);
@@ -136,6 +139,11 @@ export function goalsOf(base: BaseStatus): Goal[] {
   want('traps', 1, logs >= 3);
 
   const isFort = DEFENSES.every(stage => !lacks(stage));
+  // A colony with nowhere to put things stops, and all it digs out is what the floor is made of
+  want('upstairs', 2, isFort && stone >= WALL_LOAD);
+  want('attic', 2, isFort && stone >= ROOF_LOAD);
+  want('storeroom', 1, isFort && logs >= 3);
+
   want('waterworks', 2, isFort && stone >= WALL_LOAD);
   want('water', 1, isFort && buckets > 0);
 

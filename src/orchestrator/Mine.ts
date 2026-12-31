@@ -7,7 +7,7 @@ export interface MineRecord {
   started: number[];
   /** Depths the staircase got to, where the galleries are open. */
   reached: number[];
-  /** There is a lake or a cavern under this one. */
+  /** There is a lake under this one. */
   deepest?: number;
 }
 
@@ -27,12 +27,13 @@ export class Mine {
   /** Dug to the end, or up to water. */
   private readonly ended = new Set<string>();
 
-  next(base: MineOwner, taken: readonly MineSpot[], wantsIron: boolean): MineSpot | null {
+  /** Without a gate for its mouth nobody opens a hole next to an avenue. */
+  next(base: MineOwner, taken: readonly MineSpot[], wantsIron: boolean, hasGate = true): MineSpot | null {
     const { reached } = recordOf(base);
     const levels = this.levelsOf(base);
     for (const depth of wantsIron ? [...levels].reverse() : levels) {
       // The galleries first: the two main lanes are also the staircase to every other level
-      const galleries = reached.includes(depth) ? Array.from({ length: GALLERIES }, (_, i) => MINE_LANES + i) : [];
+      const galleries = hasGate && reached.includes(depth) ? Array.from({ length: GALLERIES }, (_, i) => MINE_LANES + i) : [];
       const lane = [...galleries, 0, 1].find(candidate => !this.ended.has(keyOf({ depth, lane: candidate }))
         && !taken.some(spot => spot.lane === candidate && (candidate < MINE_LANES || spot.depth === depth)));
       if (lane !== undefined) return { depth, lane };
@@ -61,7 +62,8 @@ export class Mine {
 
   private levelsOf(base: MineOwner): number[] {
     // The first one stays whatever happens: without it there is no stone at all
-    return mineLevels(base.center).filter((depth, i) => i === 0 || depth <= (base.mine?.deepest ?? Infinity));
+    // Nor is one it already got to: there the staircase is through, and water on it is a leak from somewhere else
+    return mineLevels(base.center).filter((depth, i) => i === 0 || base.mine?.reached.includes(depth) || depth <= (base.mine?.deepest ?? Infinity));
   }
 }
 

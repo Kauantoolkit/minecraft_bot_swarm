@@ -7,6 +7,8 @@ import type { GoalContext } from './goalTasks';
 /** What fits in a bag next to everything else. */
 const STONE_LOAD = 128;
 const SLAB_LOAD = 96;
+/** Chests one builder makes and places at a time. */
+const CHEST_LOAD = 4;
 /** With less stone than this one furnace is enough, and the rest is for tools. */
 const MORE_FURNACES_STONE = 32;
 
@@ -38,7 +40,7 @@ export function buildTask(ctx: GoalContext, stage: Stage): TaskDescriptor | null
       supplies.push(...found);
       pieces += owned + total(found);
     } else if (recipe && !recipe.cobblestone) {
-      const count = name === 'chest' ? 1 : wanted;
+      const count = name === 'chest' ? Math.min(wanted, chests.length === 0 ? 1 : CHEST_LOAD) : wanted;
       if (owned >= count) { pieces += owned; continue; }
       if (chests.length === 0) { // the first ones are made with what the builder gathers
         makes.push({ itemName: name, count });

@@ -4,7 +4,7 @@ import { landingOf } from '../../../domain/value-objects/BasePlan';
 import { crossMoat } from '../behaviors/crossing';
 import { runtimeOf } from '../behaviors/navigation';
 import { priceOfMeeting, pursuersAround } from '../behaviors/threats';
-import { gatesNear, isBuiltGround, isBuried, isGateSpot, isKeptFree, isMoat, isNextToMoat } from '../sites';
+import { gatesNear, isBuiltGround, isBuried, isGateSpot, isKeptFree, isMineDoor, isMoat, isNextToMoat } from '../sites';
 import { caveCheck } from '../surface';
 import type { Rules } from './Body';
 
@@ -54,7 +54,7 @@ export function colonyRules(mfBot: MineflayerBot): Rules {
     // Gates open for whoever comes close (see gates.ts), and the open trapdoors over the moat hold nobody
     isPassage: (x, y, z) => {
       const cell = new Vec3(x, y, z);
-      if (isGateSpot(cell)) return true;
+      if (isGateSpot(cell) || isMineDoor(cell)) return true;
       if (!isMoat(cell)) return false;
       return !isOverTheMoat || String(mfBot.blockAt(cell, false)?.getProperties().open) === 'true';
     },

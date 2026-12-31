@@ -3,6 +3,7 @@ import type { Block } from 'prismarine-block';
 import { Vec3 } from 'vec3';
 import { FILLERS } from '../../../domain/value-objects/CarryPolicy';
 import { isBuiltGround, isWayIn } from '../sites';
+import { sleep } from './navigation';
 
 const REPLACEABLE = new Set(['air', 'cave_air', 'short_grass', 'grass', 'fern', 'dead_bush', 'snow']);
 
@@ -29,6 +30,18 @@ export function isSolid(block: Block | null): boolean {
 /** To stand on, because these fall when there is nothing under them. */
 export const STEPS = [...FILLERS, 'sand', 'red_sand', 'gravel'];
 
+const HAND_MS = 500;
+
+/**
+ * Waits for the server to take what was placed out of the hand. The block shows
+ * up first, and until then the last one of a stack still seems to be there: the
+ * next was placed with an empty hand, and five seconds went by waiting for it.
+ */
+export async function settleHand(mfBot: MineflayerBot, before: number): Promise<void> {
+  const deadline = Date.now() + HAND_MS;
+  while ((mfBot.heldItem?.count ?? 0) >= before && Date.now() < deadline) await sleep(10);
+}
+
 /** Closes a cell, with plain earth or stone unless told otherwise. Returns false when the bot has none or cannot reach. */
 export async function fillCell(mfBot: MineflayerBot, cell: Vec3, blocks = FILLERS): Promise<boolean> {
   if (isWayIn(cell)) return false;
@@ -38,9 +51,15 @@ export async function fillCell(mfBot: MineflayerBot, cell: Vec3, blocks = FILLER
     const item = mfBot.inventory.items().find(i => blocks.includes(i.name));
     if (!item) return false;
     await clearPlant(mfBot, cell);
+    // Nothing goes over a torch either, and here it is the hole that has to go
+    const inside = mfBot.blockAt(cell);
+    if (inside && /torch$/.test(inside.name)) await mfBot.dig(inside, true).catch(() => {});
     await mfBot.equip(item, 'hand');
+    const held = item.count;
     await mfBot.placeBlock(support, new Vec3(-x, -y, -z)).catch(() => {});
-    if (isSolid(mfBot.blockAt(cell))) return true;
+    if (!isSolid(mfBot.blockAt(cell))) continue;
+    await settleHand(mfBot, held);
+    return true;
   }
   return false;
 }

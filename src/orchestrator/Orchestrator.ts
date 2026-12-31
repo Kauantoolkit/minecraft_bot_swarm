@@ -4,8 +4,8 @@ import { StorageCache } from '../infrastructure/storage/StorageCache';
 import { GlobalState, BotRecord, createGlobalState, applySnapshot } from './GlobalState';
 import { DEFENSES, ENCLOSURE, GoalKey, goalsOf, INDOOR_STAGES, NEED_PICKAXE, QUICK_JOBS } from './goals';
 import { piecesInTurn, taskForGoal } from './goalTasks';
-import { CHEST_SLOTS, Stock } from './Stock';
-import { chestSpots, isAtBottom, isInsideWall } from '../domain/value-objects/BasePlan';
+import { Stock } from './Stock';
+import { chestSpots, isAtBottom, isInsideWall, MINE_LANES } from '../domain/value-objects/BasePlan';
 import {
   Base, ChosenFor, Colony, DELIVERIES_PER_BOT, flatDistance, HOME_RANGE, Spot,
 } from './Colony';
@@ -17,7 +17,7 @@ import { TerrainMap } from './TerrainMap';
 import { SwarmIntel } from '../application/SwarmIntel';
 import { Vec3 } from 'vec3';
 import {
-  countFood, countWhere, FOOD_RESERVE, hasStoneGear, ingotsFor, isEdible, isLog, isPickaxeForDiamond, missingFromSet, missingProtection, surplusOf, FILLERS,
+  countFood, countProvisions, countWhere, FOOD_RESERVE, hasStoneGear, ingotsFor, isEdible, isLog, isPickaxeForDiamond, isRawFood, missingFromSet, missingProtection, surplusOf, FILLERS,
 } from '../domain/value-objects/CarryPolicy';
 import { isNight, isTimeToReturn } from '../domain/value-objects/DayCycle';
 import { AT_SEA, MINE_ENDED, NO_TREES } from '../ipc/messages';
@@ -78,8 +78,8 @@ const ON_THE_WAY: ReadonlySet<TaskDescriptor['type']> = new Set<TaskDescriptor['
 /** Deeper than any valley around the base. */
 const DEEP = 12;
 const HOME_RADIUS = 4;
-const WORN_OUT = /^No (tool to mine|blocks left)/;
-const LEAK = /^Could not close (?:water|lava|cave) off at \(-?\d+, (-?\d+),/;
+const WORN_OUT = /^No (tool to mine|blocks left|gate for)/;
+const LEAK = /^Could not close (?:water|lava) off at \(-?\d+, (-?\d+),/;
 /** Failures of the walk to the material. */
 const WALK_FAILED = /^could not reach the chest|^No way up|^Could not get to the base/;
 const BASE_LOG_MS = 30_000;
@@ -265,10 +265,10 @@ export class Orchestrator {
       }
     });
 
-    adapter.on('chest_seen', (position: SerializedVec3, items: ItemSummary[], usedSlots: number) => {
-      this.stock.see(position, items, usedSlots);
+    adapter.on('chest_seen', (position: SerializedVec3, items: ItemSummary[], freeSlots: number) => {
+      this.stock.see(position, items, freeSlots);
       this.retryChestAt.delete(this.positionKey(position));
-      if (usedSlots < CHEST_SLOTS) this.fullChests.delete(this.positionKey(position));
+      if (freeSlots > 0) this.fullChests.delete(this.positionKey(position));
     });
 
     adapter.on('base_seen', (center: SerializedVec3, inspection: Inspection) => this.reviewBase(center, inspection));
@@ -704,7 +704,7 @@ export class Orchestrator {
 
   private hasMuchToDeposit(rec: BotRecord): boolean {
     const surplus = surplusOf(rec.inventory);
-    return countFood(surplus) >= FOOD_TO_SHARE
+    return countProvisions(surplus) >= FOOD_TO_SHARE
       || countWhere(surplus, name => VALUABLES.has(name)) >= 3
       || countWhere(surplus, () => true) >= DEPOSIT_THRESHOLD;
   }
@@ -795,8 +795,11 @@ export class Orchestrator {
     }
     // With a full stomach the base comes first; the group that hunts for it brings the rest
     if (countFood(rec.inventory) < MIN_FOOD && rec.food < PECKISH) {
-      const [stored] = this.stock.find(this.reachableChestsOf(base), isEdible, FOOD_RESERVE);
-      return this.huntTask(id, base, stored?.chestPos);
+      const chests = this.reachableChestsOf(base);
+      const [stored] = this.stock.find(chests, isEdible, FOOD_RESERVE);
+      // What it hunted is no meal until it has been through the furnace of the base
+      if (!stored && chestPos && countWhere(rec.inventory, isRawFood) > 0) return { id, type: 'deposit', params: { chestPos } };
+      if (stored || this.stock.count(chests, isRawFood) === 0) return this.huntTask(id, base, stored?.chestPos);
     }
     if (chestPos && this.hasMuchToDeposit(rec)) return { id, type: 'deposit', params: { chestPos } };
 
@@ -945,20 +948,25 @@ export class Orchestrator {
       const { lane, site } = (this.activeTasks.get(other.botId) as Extract<TaskDescriptor, { type: 'dig_mine' }>).params;
       return { lane, depth: site.mineDepth! };
     });
-    const spot = this.mine.next(base, taken, wantsIron);
+    const isGate = (name: string) => name.endsWith('_fence_gate');
+    const hasGate = countWhere(rec.inventory, isGate) > 0;
+    const forGate = hasGate ? [] : [isGate, isLog].map(kind => this.spare(base, kind, 1)).find(found => found.length > 0) ?? [];
+    const spot = this.mine.next(base, taken, wantsIron, hasGate || forGate.length > 0);
     if (!spot) return null;
     if (this.mine.start(base, spot)) {
       this.colony.keep();
       this.adapter.shareSites(this.colony.sites()); // before the task, for the bot to know what is part of it
     }
+    const [piece] = spot.lane >= MINE_LANES ? forGate : [];
+    const gate = piece && { itemName: piece.itemName.replace('stripped_', '').replace(/_(log|stem)$/, '_fence_gate'), supplies: forGate };
     const supplies = [...this.plugSupplies(rec, base), ...this.torchSupplies(rec, base)];
-    return { id, type: 'dig_mine', params: { site: this.mine.siteAt(base, spot.depth), lane: spot.lane, count, supplies } };
+    return { id, type: 'dig_mine', params: { site: this.mine.siteAt(base, spot.depth), lane: spot.lane, count, supplies, gate } };
   }
 
   private stopMine(base: Base, obstacle: number): boolean {
     if (!this.mine.stopAbove(base, obstacle)) return false;
     this.colony.keep();
-    console.log(`[Orchestrator] water or a cavern at height ${obstacle}: the mine of ${base.label} stays above it`);
+    console.log(`[Orchestrator] water or lava at height ${obstacle}: the mine of ${base.label} stays above it`);
     return true;
   }
 
@@ -971,7 +979,7 @@ export class Orchestrator {
 
   /** Torches for the way down, or what they are made of. Nobody comes back from the bottom just for it. */
   private torchSupplies(rec: BotRecord, base: Base): Supply[] {
-    const isAtHome = !!rec.position && isInsideWall(base.center, rec.position) && Math.abs(rec.position.y - base.center.y) < 3;
+    const isAtHome = !!rec.position && isInsideWall(base.center, rec.position) && rec.position.y > base.center.y - 3;
     if (!isAtHome || countWhere(rec.inventory, name => name === 'torch') >= TORCHES_LEFT) return [];
     const torches = this.spare(base, name => name === 'torch', TORCHES_DOWN);
     if (torches.reduce((sum, { count }) => sum + count, 0) === TORCHES_DOWN) return torches;

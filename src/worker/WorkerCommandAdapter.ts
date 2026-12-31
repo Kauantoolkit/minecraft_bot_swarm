@@ -192,7 +192,7 @@ export class WorkerCommandAdapter extends EventEmitter implements IBotAdapter {
         break;
 
       case 'CHEST_SEEN':
-        this.emit('chest_seen', msg.position, msg.items, msg.usedSlots);
+        this.emit('chest_seen', msg.position, msg.items, msg.freeSlots);
         break;
 
       case 'SITE_FOUND':

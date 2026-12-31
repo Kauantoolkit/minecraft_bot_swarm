@@ -139,9 +139,9 @@ export class TaskRunner {
   }
 
   /** From wherever the bot is, which can be far from the base. */
-  private async collectSupplies(supplies: Supply[], progress: Progress): Promise<void> {
+  private async collectSupplies(supplies: Supply[], progress: Progress, label = 'fetch'): Promise<void> {
     for (const [i, supply] of supplies.entries()) {
-      await progress.once(`fetch ${i}`, async () => {
+      await progress.once(`${label} ${i}`, async () => {
         await this.approach(toVec3(supply.chestPos));
         await this.adapter.fetch(this.bot, [supply]);
       });
@@ -213,6 +213,12 @@ export class TaskRunner {
 
       case 'dig_mine':
         await progress.once('torches', () => this.makeTorches(d.params.supplies, progress));
+        if (d.params.gate) {
+          const { itemName, supplies } = d.params.gate;
+          await this.collectSupplies(supplies, progress, 'fetch gate');
+          const isMade = supplies.some(supply => supply.itemName === itemName);
+          if (!isMade) await progress.once('gate', () => this.adapter.make(this.bot, itemName, 1));
+        }
         await this.adapter.digStairs(this.bot, toSite(d.params.site), d.params.lane, d.params.count, progress);
         break;
 

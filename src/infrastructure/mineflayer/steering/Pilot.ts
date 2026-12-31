@@ -53,6 +53,8 @@ export class Pilot {
   /** Another goal now would throw away what it has thought so far. */
   isThinking(): boolean { return this.goal !== null && !!this.walker?.isThinking; }
   stop(): void { this.setGoal(null); }
+  /** On a way that leads through that cell. */
+  isHeadedThrough(cell: Vec3): boolean { return this.goal !== null && !!this.walker?.ahead().some(({ to }) => to.equals(cell)); }
   /** Going somewhere, by a way where no monster gets to it. */
   isClear(): boolean { return this.goal !== null && !!this.walker?.isClear(); }
 

@@ -57,8 +57,8 @@ const domainBot = new Bot({
   username: data.username,
   proxy: data.proxyUrl ? { url: data.proxyUrl } : undefined,
 });
-const adapter = new MineflayerAdapter((position, items, usedSlots) =>
-  send({ type: 'CHEST_SEEN', position: { x: position.x, y: position.y, z: position.z }, items, usedSlots }));
+const adapter = new MineflayerAdapter((position, items, freeSlots) =>
+  send({ type: 'CHEST_SEEN', position: { x: position.x, y: position.y, z: position.z }, items, freeSlots }));
 const storageBehavior = new StorageBehavior();
 const terrain = new TerrainScout();
 /** Players this bot has to report if it sees them. */

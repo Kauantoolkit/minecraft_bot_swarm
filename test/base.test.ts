@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vec3 } from 'vec3';
 import {
-  chestSpots, furnaceSpots, gateSpots, isInMoat, landingOf, isInsideWall, isStairCell, mineLength, mineLevels, mineStep, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+  avenueLength, chestHalves, chestSpots, flightCells, FLOOR_HEIGHT, furnaceSpots, isStairwell, gateSpots, isInMoat, landingOf, isInsideWall, isNearAvenue, isStairCell, mineDoorAt, mineDoors, mineLength, mineLevels, mineStep, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
 import { basePlan, judge, materialFor, Part, STAGES, Standing } from '../src/domain/value-objects/Blueprint';
-import { CATCHES, catchSpot, killRoom, springSpots } from '../src/domain/value-objects/Waterworks';
+import { CATCHES, catchSpot, killGaps, killRoom, springSpots } from '../src/domain/value-objects/Waterworks';
 import { countWhere, hasStoneGear, missingFromSet } from '../src/domain/value-objects/CarryPolicy';
 import type { ItemSummary, StageWork } from '../src/ipc/messages';
 import { piecesInTurn, taskForGoal, GoalContext } from '../src/orchestrator/goalTasks';
@@ -24,7 +24,8 @@ const block = (name: string, properties: Record<string, unknown> = {}, isSolid =
   ({ name, boundingBox: isSolid ? 'block' : 'empty', getProperties: () => properties });
 
 test('the schematic has everything where the bots look for it', () => {
-  assert.deepEqual(at('chest'), spots(chestSpots(O)));
+  assert.deepEqual(at('chest'), spots([...chestSpots(O), ...chestHalves(O)]));
+  assert.deepEqual(spots(plan.parts.filter(part => part.joins).map(part => part.at)), spots(chestHalves(O)));
   assert.deepEqual(at('furnace'), spots(furnaceSpots(O)));
   assert.deepEqual(at('crafting_table'), spots([tableSpot(O)]));
   assert.deepEqual(at('torch'), spots(torchSpots(O)));
@@ -32,7 +33,53 @@ test('the schematic has everything where the bots look for it', () => {
   assert.deepEqual(at('ladder'), spots(moatLadders(O).map(piece => piece.cell)));
   assert.deepEqual(at('_trapdoor'), spots(moatTraps(O).map(piece => piece.cell)));
   assert.deepEqual(at('water'), spots(springSpots(O)));
-  for (const cell of roofCells(O)) assert.equal(plan.wantedAt(cell)?.name, 'cobblestone_slab');
+  for (const cell of roofCells(O)) assert.equal(plan.wantedAt(cell)?.name, 'cobblestone');
+});
+
+test('the steps lead up to the storeroom, with room for the head all the way', () => {
+  const open = (x: number, y: number, z: number) => /^(air|torch)$/.test(plan.wantedAt(new Vec3(x, y, z))?.name ?? 'air');
+  for (let i = 0; i <= FLOOR_HEIGHT; i++) {
+    const [x, feet, z] = [4 - i, i + 1, -3];
+    assert.ok(plan.isSolidAt(new Vec3(x, feet - 1, z)), `nothing to step on at ${x},${feet}`);
+    for (const up of [0, 1]) assert.ok(open(x, feet + up, z), `no room at ${x},${feet + up},${z}`);
+    assert.ok(open(x + 1, feet + 1, z), `the head hits something on the way to ${x},${feet}`);
+  }
+  for (const cell of flightCells(O)) assert.ok(!isStairwell(cell));
+});
+
+test('nothing in the yard is walled off: every corner of it, and the way down to both kill rooms', () => {
+  const open = (at: Vec3) => [0, 1].every(up => /^(air|torch|oak_fence_gate)$/.test(plan.wantedAt(at.offset(0, up, 0))?.name ?? 'air'));
+  const isFloor = (at: Vec3) => plan.isSolidAt(at.offset(0, -1, 0)) && open(at);
+  const seen = new Map<string, Vec3>();
+  const queue = [new Vec3(5, 0, 0)];
+  for (let at = queue.pop(); at; at = queue.pop()) {
+    if (seen.has(String(at))) continue;
+    seen.set(String(at), at);
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1, -1]) {
+      const next = at.offset(dx, dy, dz);
+      if (Math.max(Math.abs(next.x), Math.abs(next.z)) <= 5 && isFloor(next)) queue.push(next);
+    }
+  }
+  for (const side of CATCHES) for (const { feet } of killRoom(O, side)) assert.ok(seen.has(String(feet)), `no way down to ${feet}`);
+  for (const spot of [...furnaceSpots(O), tableSpot(O)]) assert.ok(seen.has(String(spot.offset(1, 0, 0))), `no way to ${spot}`);
+  chestSpots(O).forEach((spot, i) => {
+    const isInReach = [...seen.values()].some(at => [spot, chestHalves(O)[i]].some(half => at.distanceTo(half) <= 1.5));
+    assert.ok(isInReach, `no way to the chest at ${spot}`);
+  });
+});
+
+test('the roof of the yard is slabs until it is a floor, and a chest has to be able to join', () => {
+  const floor = plan.wantedAt(new Vec3(0, FLOOR_HEIGHT, 0)) as Part;
+  assert.equal(materialFor(floor, 'roof'), 'cobblestone_slab');
+  assert.equal(materialFor(floor, 'upstairs'), 'cobblestone');
+  assert.equal(judge(floor, block('cobblestone_slab', { type: 'bottom' })), 'serves');
+  assert.equal(judge(floor, block('cobblestone')), 'right');
+  const [first] = chestSpots(O);
+  const [one, other] = [first, first.offset(-1, 0, 0)].map(cell => plan.wantedAt(cell) as Part);
+  assert.equal(judge(one, block('chest', { facing: 'north', type: 'single' })), 'right');
+  assert.equal(judge(one, block('chest', { facing: 'east', type: 'single' })), 'wrong');
+  assert.equal(judge(other, block('chest', { facing: 'north', type: 'single' })), 'wrong');
+  assert.equal(judge(other, block('chest', { facing: 'north', type: 'left' })), 'right');
 });
 
 test('the moat of the schematic is the one bots stay out of', () => {
@@ -42,11 +89,11 @@ test('the moat of the schematic is the one bots stay out of', () => {
   }
 });
 
-test('the moat goes down across its whole width, from the springs to the two corners with a perch', () => {
+test('the moat goes down across its whole width, from the springs to the two corners with a gap', () => {
   const depths = (cells: Array<[number, number]>) => cells.map(([x, z]) => moatDepthAt(new Vec3(x, 0, z))).join('');
   const along = Array.from({ length: 17 }, (_, i) => i - 8);
-  for (const z of [-8, -7]) assert.equal(depths(along.map(x => [x, z])), z === -8 ? '33333344444445555' : '33333344444445555');
-  for (const x of [8, 7]) assert.equal(depths(along.map(z => [x, -z])), '33333344444445555');
+  for (const z of [-8, -7]) assert.equal(depths(along.map(x => [x, z])), z === -8 ? '33333334444445550' : '33333334444445555');
+  for (const x of [8, 7]) assert.equal(depths(along.map(z => [x, -z])), x === 8 ? '33333334444445550' : '33333334444445555');
   for (const side of CATCHES) {
     const { x, y, z } = catchSpot(O, side);
     assert.ok(y === -5 && plan.wantedAt(new Vec3(x, y, z))?.name === 'air');
@@ -55,7 +102,12 @@ test('the moat goes down across its whole width, from the springs to the two cor
       for (const cell of cells) if (cell.y < 0) assert.equal(plan.wantedAt(cell)?.name, 'air', `${cell}`);
       assert.ok(plan.isSolidAt(feet.offset(0, -1, 0)), `nothing under ${feet}`);
     }
-    assert.equal(room[room.length - 1].feet.y, y + 2); // out of their reach
+    assert.equal(room[room.length - 1].feet.y, y - 1);
+    for (const gap of killGaps(O, side)) {
+      assert.deepEqual(plan.wantedAt(gap)?.properties, { type: 'top' });
+      for (const up of [-1, 1]) assert.ok(plan.isSolidAt(gap.offset(0, up, 0)), `open around ${gap}`);
+    }
+    for (let down = 1; down <= 6; down++) assert.ok(plan.isSolidAt(new Vec3(-8 * side, -down, 8 * side)));
   }
 });
 
@@ -92,6 +144,11 @@ test('stone comes from under the yard, iron from the bottom, and a lake ends wha
   assert.ok(mine.stopAbove(colony, 46));
   assert.ok(!mine.stopAbove(colony, 46));
   assert.deepEqual(mine.next(colony, [], true), { depth: 24, lane: 3 });
+
+  // A level it already got to is not lost to a leak that runs down the stairs later on
+  const open = { center: colony.center, mine: { started: [24, 48], reached: [24, 48] } };
+  assert.ok(new Mine().stopAbove(open, 21)); // the ones in between, that nobody opened
+  assert.deepEqual(new Mine().next(open, [], true), { depth: 48, lane: 2 });
 });
 
 test('the water in the staircase is followed up to where it gets in', () => {
@@ -109,11 +166,30 @@ test('no level of the mine is closed by whoever digs another one', () => {
   for (const own of [24, 48]) {
     const site = { center, mineDepth: own, mineLevels: [24, 48] };
     for (const mineDepth of [24, 48]) for (const lane of [0, 1, 2, 3]) {
-      for (let index = 0; index < mineLength({ center, mineDepth }, lane); index++) {
+      for (let index = 0; index < avenueLength({ center, mineDepth }, lane); index++) {
         for (const cell of mineStep({ center, mineDepth }, lane, index).cells) if (cell.y < 64) assert.ok(isStairCell(site, cell), String(cell));
       }
     }
   }
+});
+
+test('an avenue has a gate at each of its holes, and what is behind it is nobody\'s', () => {
+  const site = { center: new Vec3(0, 64, 0), mineDepth: 24, mineLevels: [24, 48] };
+  for (const lane of [2, 3, 24, 25]) {
+    const mouth = mineStep(site, lane, avenueLength(site, lane));
+    assert.equal(mouth.cells.length, 2);
+    for (const cell of mouth.cells) assert.deepEqual(mineDoorAt(site, cell), mouth.feet);
+    const { feet } = mineStep(site, lane, avenueLength(site, lane) + 1);
+    assert.ok(!isStairCell(site, feet) && !mineDoorAt(site, feet));
+    assert.ok(isNearAvenue(site, feet));
+  }
+  assert.equal(mineDoors(site).every(({ gate, inside }) => mineDoorAt(site, gate)?.equals(gate) && isStairCell(site, inside)), true);
+  assert.ok(!isNearAvenue(site, new Vec3(30, 64, 5)));
+  const colony: MineOwner = { center: site.center };
+  const mine = new Mine();
+  mine.reach(colony, 24);
+  assert.equal(mine.next(colony, [], false)?.lane, 2);
+  assert.equal(mine.next(colony, [], false, false)?.lane, 0);
 });
 
 test('only what the plan asks for is right', () => {
@@ -125,6 +201,11 @@ test('only what the plan asks for is right', () => {
   const bank = part(new Vec3(-9, -2, 0));
   assert.equal(judge(bank, block('stone')), 'serves');
   assert.equal(judge(bank, block('sand')), 'wrong');
+  // Taking it out for the lining dropped the ladder on it
+  const ladder = plan.parts.find(({ name }) => name === 'ladder') as Part;
+  const behind = plan.parts.filter(({ isHolding, at }) => isHolding && at.distanceTo(ladder.at) === 1);
+  assert.equal(behind.length > 0, true);
+  behind.forEach(holder => assert.equal(judge(holder, block('dirt')), 'right'));
   const [trap] = moatTraps(O).map(piece => part(piece.cell));
   assert.equal(judge(trap, block('spruce_trapdoor', { open: true, half: 'top' })), 'right');
   assert.equal(judge(trap, block('spruce_trapdoor', { open: false, half: 'top' })), 'wrong');

@@ -1,17 +1,15 @@
 import { Vec3 } from 'vec3';
-import { GROUNDS_RADIUS, MOAT_DEPTH, moatDepthAt, WALL_RADIUS, YARD_RADIUS } from './BasePlan';
+import { GROUNDS_RADIUS, isPillar, MOAT_DEPTH, moatDepthAt, moatTop, WALL_RADIUS, YARD_RADIUS } from './BasePlan';
 
 /**
  * The water at the bottom of the moat. It is poured at two opposite corners and
  * runs both ways from each, over the whole width of the moat, which goes one
  * block down wherever the current would end. The currents meet at the other two
- * corners, where a bot waits on a perch for what they bring.
+ * corners, where a bot waits behind a gap for what they bring.
  */
 const CHANNEL_RADIUS = WALL_RADIUS + 1;
 const STAIR_HEADROOM = 3;
 const ROOM_HEADROOM = 2;
-/** How far over the bottom a bot kills from. */
-const PERCH_HEIGHT = 2;
 
 /** The corners everything ends up at: the southwest one, and the northeast one, which is the same turned half around. */
 export const CATCHES = [1, -1] as const;
@@ -33,6 +31,11 @@ export function besideSpring(center: Vec3, spring: Vec3): Vec3 {
   return spring.offset(-Math.sign(spring.x - center.x), 0, 0);
 }
 
+/** The bottom of the moat, all of which the current has to cover: on a dry place monsters just stand there. */
+export function moatBottom(center: Vec3): Vec3[] {
+  return moatTop(center).map(top => top.offset(0, 1 - moatDepthAt(top.minus(center)), 0));
+}
+
 /** Places at the bottom along the outer bank, one after the other all the way around. */
 export function ledge(center: Vec3): Vec3[] {
   const r = GROUNDS_RADIUS;
@@ -42,23 +45,34 @@ export function ledge(center: Vec3): Vec3[] {
     ...side.map(i => new Vec3(-i, 0, r)),
     ...side.map(i => new Vec3(-r, 0, -i)),
     ...side.map(i => new Vec3(i, 0, -r)),
-  ].map(from => center.plus(from).offset(0, -moatDepthAt(from), 0));
+  ].map(from => (isPillar(from) ? from.offset(-Math.sign(from.x), 0, -Math.sign(from.z)) : from))
+    .map(from => center.plus(from).offset(0, -moatDepthAt(from), 0));
 }
 
 /**
- * From the yard down to the perch, in the order they are dug. The last two are
- * under the corner of the wall and open to the moat, two blocks over its bottom:
- * a sword reaches down to the corner, and nothing down there reaches up or climbs in.
+ * From the yard down to the room behind the gap, in the order they are dug. Its
+ * floor is one block under the bottom of the moat, so that the eyes of somebody
+ * sneaking there are level with the feet of what the water brought.
  */
 export function killRoom(center: Vec3, side: Catch): DugPlace[] {
-  const depth = center.y - catchSpot(center, side).y - PERCH_HEIGHT;
-  const place = (x: number, z: number, down: number, headroom: number): DugPlace => {
-    const feet = center.offset(side * x, -down, side * z);
+  const depth = center.y - catchSpot(center, side).y + 1;
+  const place = (x: number, down: number, headroom: number): DugPlace => {
+    const feet = center.offset(side * x, -down, side * YARD_RADIUS);
     return { feet, cells: Array.from({ length: headroom }, (_, i) => feet.offset(0, headroom - 1 - i, 0)) };
   };
-  const steps = Array.from({ length: depth }, (_, i) => place(depth - YARD_RADIUS - i, YARD_RADIUS, i + 1, STAIR_HEADROOM));
-  const ways = [[-YARD_RADIUS, YARD_RADIUS], [-WALL_RADIUS, YARD_RADIUS], [-WALL_RADIUS, WALL_RADIUS]];
-  return [...steps, ...ways.map(([x, z]) => place(x, z, depth, ROOM_HEADROOM))];
+  const steps = Array.from({ length: depth }, (_, i) => place(depth - YARD_RADIUS - i, i + 1, STAIR_HEADROOM));
+  return [...steps, place(-YARD_RADIUS, depth, ROOM_HEADROOM)];
+}
+
+/**
+ * Between the room and the moat, each a slab with half a block open under it. A
+ * sword goes through; a monster does not, and with its eyes over the slab it sees
+ * nobody to shoot at or to blow up. The slab also keeps the water out.
+ */
+export function killGaps(center: Vec3, side: Catch): Vec3[] {
+  const { y } = catchSpot(center, side);
+  return [[WALL_RADIUS, YARD_RADIUS], [WALL_RADIUS, WALL_RADIUS], [YARD_RADIUS, WALL_RADIUS]]
+    .map(([x, z]) => new Vec3(center.x - side * x, y, center.z + side * z));
 }
 
 /** Where the water leaves what falls in. */

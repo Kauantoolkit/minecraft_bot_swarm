@@ -4,12 +4,13 @@ import * as path from 'path';
 import { gzipSync } from 'zlib';
 import { Vec3 } from 'vec3';
 import {
-  chestSpots, furnaceSpots, gateSpots, isEntrance, isStairCell, MOAT_DEPTH, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
+  ATTIC_HEIGHT, chestHalves, chestSpots, flightCells, FLOOR_HEIGHT, furnaceSpots, gateSpots, isEntrance, isPillar, isStairCell, MOAT_DEPTH, moatDepthAt, moatLadders, moatTraps, roofCells, tableSpot, torchSpots,
 } from '../src/domain/value-objects/BasePlan';
-import { CATCHES, killRoom, springSpots } from '../src/domain/value-objects/Waterworks';
+import { CATCHES, killGaps, killRoom, springSpots } from '../src/domain/value-objects/Waterworks';
 
 const [EDGE, BANK, WALL] = [11, 9, 6];
-const [LOWEST, HIGHEST, WALL_HEIGHT] = [-6, 6, 3];
+/** `CLEAR` is up to where the air around the base is kept free. */
+const [LOWEST, HIGHEST, CLEAR] = [-7, ATTIC_HEIGHT + 1, 6];
 const STONE = 'cobblestone';
 const O = new Vec3(0, 0, 0);
 /** The mine goes down from here, and at height 0 there would be nowhere to go. */
@@ -24,10 +25,12 @@ const put = ({ x, y, z }: Vec3, block: string) => set(x, y, z, block);
 for (let x = -EDGE; x <= EDGE; x++) {
   for (let z = -EDGE; z <= EDGE; z++) {
     const radius = Math.max(Math.abs(x), Math.abs(z));
-    if (radius <= BANK) for (let y = 0; y < HIGHEST; y++) set(x, y, z, radius === WALL && y < WALL_HEIGHT ? STONE : 'air');
+    if (radius <= BANK) for (let y = 0; y < CLEAR; y++) set(x, y, z, radius === WALL && y < FLOOR_HEIGHT ? STONE : 'air');
+    if (radius <= WALL) for (let y = FLOOR_HEIGHT + 1; y < ATTIC_HEIGHT; y++) set(x, y, z, radius === WALL ? STONE : 'air');
+    if (radius <= WALL) set(x, ATTIC_HEIGHT, z, 'cobblestone_slab[type=bottom]');
     if (radius > BANK) for (const y of [-1, -2]) set(x, y, z, 'dirt');
     // Room for the run before the jump, also with a hill right behind the moat
-    if (radius > BANK) for (let y = 0; y < HIGHEST; y++) if (isEntrance({ center: O }, new Vec3(x, y, z))) set(x, y, z, 'air');
+    if (radius > BANK) for (let y = 0; y < CLEAR; y++) if (isEntrance({ center: O }, new Vec3(x, y, z))) set(x, y, z, 'air');
     if (radius === BANK) for (let y = -1; y >= -MOAT_DEPTH; y--) set(x, y, z, STONE);
     if (radius < WALL) set(x, -1, z, isStairCell({ center: AT_SEA_LEVEL }, AT_SEA_LEVEL.offset(x, -1, z)) ? 'air' : STONE);
   }
@@ -35,6 +38,10 @@ for (let x = -EDGE; x <= EDGE; x++) {
 for (let x = -BANK + 1; x < BANK; x++) {
   for (let z = -BANK + 1; z < BANK; z++) {
     if (Math.max(Math.abs(x), Math.abs(z)) <= WALL) continue;
+    if (isPillar(new Vec3(x, 0, z))) {
+      for (let y = -1; y > LOWEST; y--) set(x, y, z, STONE);
+      continue;
+    }
     const depth = moatDepthAt(new Vec3(x, 0, z));
     for (let y = -1; y >= -depth; y--) {
       set(x, y, z, 'air');
@@ -47,14 +54,22 @@ for (let x = -BANK + 1; x < BANK; x++) {
   }
 }
 for (let i = -WALL; i <= WALL; i++) for (const [x, z] of [[i, WALL], [i, -WALL], [WALL, i], [-WALL, i]]) set(x, -1, z, STONE);
-for (const cell of roofCells(O)) put(cell, 'cobblestone_slab[type=bottom]');
+for (const cell of [...roofCells(O), ...flightCells(O)]) put(cell, STONE);
 for (const cell of gateSpots(O)) {
   put(cell, 'oak_fence_gate[facing=east]');
   for (const up of [1, 2]) put(cell.offset(0, up, 0), 'air');
 }
 put(tableSpot(O), 'crafting_table');
 for (const cell of furnaceSpots(O)) put(cell, 'furnace[facing=east]');
-for (const cell of chestSpots(O)) put(cell, `chest[facing=${cell.z < 0 ? 'south' : 'north'}]`);
+const halves = chestHalves(O);
+chestSpots(O).forEach((cell, i) => {
+  const isNorthern = cell.y === 0 && cell.z > 0;
+  // Facing south the east half is the left one
+  const typeOf = (isEast: boolean) => (isEast === isNorthern ? 'right' : 'left');
+  const isEast = cell.x > halves[i].x;
+  put(cell, `chest[facing=${isNorthern ? 'north' : 'south'},type=${typeOf(isEast)}]`);
+  put(halves[i], `chest[facing=${isNorthern ? 'north' : 'south'},type=${typeOf(!isEast)}]`);
+});
 for (const cell of torchSpots(O)) put(cell, 'torch');
 for (const { cell, face } of moatLadders(O)) put(cell, `ladder[facing=${facing(face)}]`);
 for (const { cell, face } of moatTraps(O)) put(cell, `oak_trapdoor[facing=${facing(face)},half=top,open=true]`);
@@ -67,6 +82,10 @@ for (const cell of room) {
   }
 }
 for (const cell of room) if (cell.y < 0) put(cell, 'air');
+for (const gap of CATCHES.flatMap(side => killGaps(O, side))) {
+  for (const y of [-1, 1]) put(gap.offset(0, y, 0), STONE);
+  put(gap, 'cobblestone_slab[type=top]');
+}
 for (const spring of springSpots(O)) put(spring, 'water[level=0]');
 
 const size = [EDGE * 2 + 1, HIGHEST - LOWEST, EDGE * 2 + 1];

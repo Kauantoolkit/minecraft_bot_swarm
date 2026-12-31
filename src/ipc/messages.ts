@@ -59,6 +59,8 @@ export interface BotWorkerData {
 export const AT_SEA = 'Only water around here';
 /** Not a single tree in sight. */
 export const NO_TREES = 'No trees around here';
+/** Nothing to close a hole off from the avenue it leaves. */
+export const NO_GATE = 'No gate for the tunnel';
 /** This lane of the mine is dug all the way. */
 export const MINE_ENDED = 'This part of the mine is finished';
 
@@ -110,7 +112,7 @@ export type TaskDescriptor =
   | { id: string; type: 'wander';      params: { home: SerializedVec3; radius: number } }
   | { id: string; type: 'travel';       params: { destination: SerializedVec3; radius: number } }
   | { id: string; type: 'mine';         params: { blockName: string; count: number; chestPos?: SerializedVec3 } }
-  | { id: string; type: 'dig_mine';     params: { site: SerializedSite; /** Which side of the staircase. */ lane: number; count: number; /** Coal and wood for torches. */ supplies: Supply[] } }
+  | { id: string; type: 'dig_mine';     params: { site: SerializedSite; /** Which side of the staircase. */ lane: number; count: number; /** Coal and wood for torches. */ supplies: Supply[]; /** For the mouth of a hole, when the bot has none: what to fetch, a gate or its wood. */ gate?: { itemName: string; supplies: Supply[] } } }
   | { id: string; type: 'build';        params: {
     site: SerializedSite;
     stages: Stage[];
@@ -201,7 +203,7 @@ export type WorkerToMainMsg =
   | { type: 'TERRAIN_SEEN';   cells: TerrainCell[] }
   | { type: 'CHAT_MSG';       username: string; message: string }
   | { type: 'BASE_SEEN';      center: SerializedVec3; inspection: Inspection }
-  | { type: 'CHEST_SEEN';     position: SerializedVec3; items: ItemSummary[]; usedSlots: number }
+  | { type: 'CHEST_SEEN';     position: SerializedVec3; items: ItemSummary[]; freeSlots: number }
   | { type: 'SITE_FOUND';     center: SerializedVec3 }
   | { type: 'DIED';           position: SerializedVec3 }
   | { type: 'LOG';            level: 'info' | 'warn' | 'error'; message: string };

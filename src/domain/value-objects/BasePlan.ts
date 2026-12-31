@@ -17,7 +17,11 @@ interface Position { x: number; y: number; z: number }
 type MineSite = { center: Position; mineDepth?: number; mineLevels?: number[] };
 
 export const YARD_RADIUS = 5;
-export const YARD_HEIGHT = 6;
+/** The ceiling of the yard, and the floor of the storeroom over it. */
+export const FLOOR_HEIGHT = 3;
+/** The roof of the storeroom. */
+export const ATTIC_HEIGHT = 7;
+export const YARD_HEIGHT = ATTIC_HEIGHT + 2;
 /** The outer and the inner side of the staircase, and of the tunnel it ends in. */
 export const MINE_LANES = 2;
 /** How far from the pillar in the middle the staircase goes. */
@@ -34,7 +38,6 @@ const GALLERY_LENGTH = 40;
 export const GALLERIES = GALLERY_PAIRS * 2;
 
 export const WALL_RADIUS = YARD_RADIUS + 1;
-const WALL_HEIGHT = 3;
 const MOAT_WIDTH = 2;
 export const MOAT_DEPTH = 3;
 /** The last blocks of the base, on the outer side of the moat. */
@@ -44,31 +47,66 @@ const GATE_LANES = [0, 1];
 
 const PROTECTED_RADIUS = GROUNDS_RADIUS;
 /** The current of water dies out after this many blocks, unless it falls. */
-const CURRENT = 7;
-const MAX_FALLS = 2;
-const PROTECTED_DEPTH = MOAT_DEPTH + MAX_FALLS + 1;
+/**
+ * How far from a spring the moat goes one block down. Water runs straight for a
+ * fall four blocks away or less, so with the first one any closer it would never
+ * turn into the strip along the wall. From a fall it covers both strips anyway.
+ */
+const FALLS = [7, 13];
+const MAX_FALLS = FALLS.length;
+/** Down to the floor of the rooms the moat is watched from. */
+const PROTECTED_DEPTH = MOAT_DEPTH + MAX_FALLS + 2;
 /** Where iron is most common. From here on the mine goes straight ahead. */
 const DEEPEST = 16;
 const HEADROOM = 3;
+/** Where a gate goes: with a block over it, nothing fits through the half block that is left. */
+const DOORWAY = 2;
+const ARM_LENGTH = 3;
+/** How far from what the colony dug a bot can end up after an ore. */
+const CAVE_REACH = 10;
 /** Its tunnels go out under the moat and the channel of its water. */
 const SHALLOWEST = 24;
 
 const SIDES = [new Vec3(1, 0, 0), new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(0, 0, -1)];
 
-/** Apart from each other, or they would join in pairs. */
+/** The halves of the chests that go first, and the ones bots go by. */
 export function chestSpots(center: Vec3): Vec3[] {
-  return [-4, 4].flatMap(z => [0, -2, 2, -4, 4].map(x => center.offset(x, 0, z)));
+  const yard = [-4, 4].flatMap(z => [0, -2, 2, -4, 4].map(x => center.offset(x, 0, z)));
+  const storeroom = [0, 3, -5].flatMap(z => [2, -1, 4, -3].map(x => center.offset(x, FLOOR_HEIGHT + 1, z)));
+  return [...yard, ...storeroom];
+}
+
+/**
+ * The other halves, in the same order. In the yard each row grows away from the
+ * end where the stairs to the kill room behind it start (see Waterworks).
+ */
+export function chestHalves(center: Vec3): Vec3[] {
+  return chestSpots(center).map(spot => spot.offset(spot.y === center.y && spot.z < center.z ? 1 : -1, 0, 0));
 }
 
 export function tableSpot(center: Vec3): Vec3 { return center.offset(-4, 0, 1); }
 /** The first is made as soon as there is stone, and the others when everybody has tools. */
 export function furnaceSpots(center: Vec3): Vec3[] { return [-1, 0, -2, -3].map(z => center.offset(-4, 0, z)); }
 
-/** With one in each corner no monster spawns in the yard. */
+/** With one in each corner no monster spawns in there. */
 export function torchSpots(center: Vec3): Vec3[] {
-  return [[-5, -5], [5, -5], [-5, 5], [5, 5]].map(([x, z]) => center.offset(x, 0, z));
+  return [0, FLOOR_HEIGHT + 1].flatMap(y => [[-5, -5], [5, -5], [-5, 5], [5, 5]].map(([x, z]) => center.offset(x, y, z)));
 }
 
+/** Along the chests across from the gate side. A second flight would cut the yard in two around the mine. */
+const FLIGHT_AT = -YARD_RADIUS + 2;
+const FIRST_STEP = 4;
+
+/** The steps up to the storeroom, solid down to the ground. The last one is the floor itself. */
+export function flightCells(center: Vec3): Vec3[] {
+  return Array.from({ length: FLOOR_HEIGHT }, (_, i) =>
+    Array.from({ length: i + 1 }, (_, y) => center.offset(FIRST_STEP - i, y, FLIGHT_AT))).flat();
+}
+
+/** Where the floor over them stays open, for the heads. */
+export function isStairwell({ x, y, z }: Vec3): boolean {
+  return y === FLOOR_HEIGHT && z === FLIGHT_AT && x <= FIRST_STEP && x > FIRST_STEP - FLOOR_HEIGHT;
+}
 
 export function gateSpots(center: Vec3): Vec3[] {
   return GATE_LANES.map(z => center.offset(WALL_RADIUS, 0, z));
@@ -113,9 +151,10 @@ export function isAtEntrance(center: Position, pos: Position): boolean {
 }
 
 /**
- * The roof, on top of the wall, from the edge to the middle. Phantoms come for
- * whoever has not slept for three days and is under the open sky. Open over
- * the gates, or bots would hit their heads when they jump.
+ * The roof of the yard, on top of the wall, from the edge to the middle.
+ * Phantoms come for whoever has not slept for three days and is under the open
+ * sky. Open over the gates, or bots would hit their heads when they jump. It is
+ * slabs first, the least stone it takes, and whole blocks once it is a floor.
  */
 export function roofCells(center: Vec3): Vec3[] {
   const isOverGate = (x: number, z: number) => x === WALL_RADIUS && GATE_LANES.includes(z);
@@ -123,7 +162,7 @@ export function roofCells(center: Vec3): Vec3[] {
   for (let radius = WALL_RADIUS; radius >= 0; radius--) {
     for (let x = -radius; x <= radius; x++) {
       for (let z = -radius; z <= radius; z++) {
-        if (Math.max(Math.abs(x), Math.abs(z)) === radius && !isOverGate(x, z)) cells.push(center.offset(x, WALL_HEIGHT, z));
+        if (Math.max(Math.abs(x), Math.abs(z)) === radius && !isOverGate(x, z) && !isStairwell(new Vec3(x, FLOOR_HEIGHT, z))) cells.push(center.offset(x, FLOOR_HEIGHT, z));
       }
     }
   }
@@ -185,7 +224,7 @@ export function moatTop(center: Vec3): Vec3[] {
   const cells: Vec3[] = [];
   for (let x = -GROUNDS_RADIUS; x <= GROUNDS_RADIUS; x++) {
     for (let z = -GROUNDS_RADIUS; z <= GROUNDS_RADIUS; z++) {
-      if (Math.max(Math.abs(x), Math.abs(z)) > WALL_RADIUS) cells.push(center.offset(x, -1, z));
+      if (Math.max(Math.abs(x), Math.abs(z)) > WALL_RADIUS && !isPillar(new Vec3(x, 0, z))) cells.push(center.offset(x, -1, z));
     }
   }
   return cells;
@@ -219,14 +258,21 @@ export function edgeOver({ center }: BaseSite, pos: Vec3): Vec3 {
 }
 
 /**
+ * The outer corner where two currents meet is left standing: in there what they
+ * bring would be out of reach of a sword from the base.
+ */
+export function isPillar({ x, z }: Vec3): boolean { return Math.abs(x) === GROUNDS_RADIUS && x === -z; }
+
+/**
  * How deep a column of the moat is, `from` the center of the base. Water comes from
  * two opposite corners (see Waterworks), and the whole width goes one block down
  * where each current would end: on a dry strip monsters would just stand there.
  */
 export function moatDepthAt({ x, z }: Vec3): number {
+  if (isPillar(new Vec3(x, 0, z))) return 0;
   const r = GROUNDS_RADIUS;
   const travelled = Math.min(Math.max(r + x, r + z), Math.max(r - x, r - z));
-  return MOAT_DEPTH + Math.min(MAX_FALLS, Math.floor((travelled + 1) / CURRENT));
+  return MOAT_DEPTH + FALLS.filter(fall => travelled >= fall).length;
 }
 
 /** Down in the moat, where nobody has any business. */
@@ -318,10 +364,21 @@ export function mineLength(site: BaseSite, lane: number): number {
   return pathOf(bottomOf(site), lane).length;
 }
 
+/**
+ * How many of the steps of a lane are the avenue: the staircase and the tunnel
+ * it ends in, closed on every side and safe to go home by. What comes after
+ * them is only a hole somebody digs for the ore in it.
+ */
+export function avenueLength(site: BaseSite, lane: number): number {
+  return mineLength(site, lane) - (lane >= MINE_LANES ? GALLERY_LENGTH : 0);
+}
+
 export function mineStep(site: BaseSite, lane: number, index: number): MineStep {
   const feet = site.center.plus(pathOf(bottomOf(site), lane)[index]);
   const cells: Vec3[] = [];
-  for (let height = HEADROOM - 1; height >= 0; height--) cells.push(feet.offset(0, height, 0));
+  // Over the gate it stays closed
+  const headroom = lane >= MINE_LANES && index === avenueLength(site, lane) ? DOORWAY : HEADROOM;
+  for (let height = headroom - 1; height >= 0; height--) cells.push(feet.offset(0, height, 0));
   return { feet, cells };
 }
 
@@ -343,16 +400,53 @@ function heightsOverStairs(site: BaseSite, pos: Vec3): number[] {
     const forward = SIDES[lastArmOf(level) % SIDES.length];
     const along = from.x * forward.x + from.z * forward.z;
     const out = from.x * forward.z - from.z * forward.x;
-    if (along > SHAFT_RADIUS && along <= TUNNEL_LENGTH && isTunnel(along, out)) heights.push(from.y + level);
+    if (along > SHAFT_RADIUS && along <= TUNNEL_LENGTH && out >= 1 && out <= SHAFT_RADIUS) heights.push(from.y + level);
   }
   return heights;
 }
 
-function isTunnel(along: number, out: number): boolean {
-  if (out >= 1 && out <= SHAFT_RADIUS) return true;
-  const fromFirst = along - FIRST_GALLERY;
-  return out > -GALLERY_LENGTH && out <= SHAFT_RADIUS + GALLERY_LENGTH
-    && fromFirst >= 0 && fromFirst % GALLERY_SPACING === 0 && fromFirst / GALLERY_SPACING < GALLERY_PAIRS;
+export interface MineDoor {
+  gate: Vec3;
+  /** In the avenue, further from the gate than an arm reaches over it. */
+  inside: Vec3;
+}
+
+/** Where the gates between the avenues and the holes of the miners go, whether those are dug or not. */
+export function mineDoors(site: BaseSite): MineDoor[] {
+  return levelsOf(site).flatMap(level => Array.from({ length: GALLERIES }, (_, i) => {
+    const lane = MINE_LANES + i;
+    const own = { center: site.center, mineDepth: level };
+    const mouth = avenueLength(own, lane);
+    return { gate: mineStep(own, lane, mouth).feet, inside: mineStep(own, lane, mouth - ARM_LENGTH).feet };
+  }));
+}
+
+/** Every place an avenue can be left by: the gate of a hole, and the cell over it. Tells where its gate goes. */
+export function mineDoorAt(site: BaseSite, pos: Vec3): Vec3 | null {
+  const from = pos.minus(site.center);
+  for (const level of levelsOf(site)) {
+    const height = from.y + level;
+    if (height < 0 || height >= DOORWAY) continue;
+    const forward = SIDES[lastArmOf(level) % SIDES.length];
+    const along = from.x * forward.x + from.z * forward.z - FIRST_GALLERY;
+    const out = from.x * forward.z - from.z * forward.x;
+    const isMouth = (out === 0 || out === SHAFT_RADIUS + 1) && along >= 0 && along % GALLERY_SPACING === 0 && along / GALLERY_SPACING < GALLERY_PAIRS;
+    if (isMouth) return pos.offset(0, -height, 0);
+  }
+  return null;
+}
+
+/** In a hole somebody dug from an avenue, or in a cave next to one: the avenue is the way home. */
+export function isNearAvenue(site: BaseSite, pos: Vec3): boolean {
+  const from = pos.minus(site.center);
+  if (from.y >= -DOORWAY) return false;
+  if (Math.max(Math.abs(from.x), Math.abs(from.z)) <= SHAFT_RADIUS + CAVE_REACH) return true;
+  return levelsOf(site).some(level => {
+    const forward = SIDES[lastArmOf(level) % SIDES.length];
+    const along = from.x * forward.x + from.z * forward.z;
+    const out = from.x * forward.z - from.z * forward.x;
+    return Math.abs(from.y + level) <= CAVE_REACH && along > 0 && along <= TUNNEL_LENGTH + CAVE_REACH && Math.abs(out) <= GALLERY_LENGTH + CAVE_REACH;
+  });
 }
 
 export function isStairCell(site: BaseSite, pos: Vec3): boolean {
@@ -390,9 +484,9 @@ export function isUnderYard(site: BaseSite, pos: Vec3): boolean {
 }
 
 export function mustNotBreak(site: BaseSite, pos: Vec3): boolean {
-  return isInYard(site, pos) || isMoatBank(site, pos) || isInShaft(site, pos) || heightsOverStairs(site, pos).includes(-1);
+  return isInYard(site, pos) || isMoatBank(site, pos) || isInShaft(site, pos) || heightsOverStairs(site, pos).includes(-1) || mineDoorAt(site, pos) !== null;
 }
 
 export function mustNotPlace(site: BaseSite, pos: Vec3): boolean {
-  return isInYard(site, pos) || isOverBase(site, pos) || isEntrance(site, pos) || isStairCell(site, pos);
+  return isInYard(site, pos) || isOverBase(site, pos) || isEntrance(site, pos) || isStairCell(site, pos) || mineDoorAt(site, pos) !== null;
 }

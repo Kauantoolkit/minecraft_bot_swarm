@@ -66,7 +66,7 @@ export class MineflayerAdapter implements IBotAdapter {
   private readonly miningBehavior    = new MiningBehavior();
   private readonly baseBehavior      = new BaseBehavior();
   private readonly fortBehavior      = new FortBehavior();
-  private readonly buildBehavior     = new BuildBehavior();
+  private readonly buildBehavior: BuildBehavior;
   private readonly storageBehavior: StorageBehavior;
   private readonly craftingBehavior  = new CraftingBehavior();
   private readonly survivalBehavior  = new SurvivalBehavior(
@@ -79,6 +79,7 @@ export class MineflayerAdapter implements IBotAdapter {
 
   constructor(onChestSeen?: ChestSeenFn) {
     this.storageBehavior = new StorageBehavior(onChestSeen);
+    this.buildBehavior = new BuildBehavior(onChestSeen);
   }
 
   private getMeta(bot: Bot): BotMeta {
