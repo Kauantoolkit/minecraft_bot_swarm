@@ -19,7 +19,7 @@ const SNEAK = 20 / 1.3;
 export const JUMP = 6;
 const JUMP_PENALTY = 2;
 const FLOATING_PENALTY = 3;
-/** Breath runs out, so it is only for getting out. */
+/** Only for getting out: nobody who can breathe goes under. */
 const SUBMERGED_FACTOR = 3;
 /** A current takes whoever is in it over the next edge. */
 const CURRENT_FACTOR = 2;
@@ -30,6 +30,8 @@ const LEAP = 40;
 const TO_THE_EDGE = WALK * 0.8;
 /** Falling 4 blocks starts to hurt. */
 export const MAX_FALL = 3;
+/** Digging with the eyes under water, and digging with nothing under the feet: each takes this many times as long. */
+const DIG_FACTOR = 5;
 const FALL_TICKS = [0, 5, 7.5, 9.5];
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
@@ -39,21 +41,25 @@ type Visit = (kind: MoveKind, x: number, y: number, z: number, cost: number) => 
 
 /** Everything that can be done from a cell, with what it costs. */
 export function movesFrom(terrain: Terrain, x: number, y: number, z: number, visit: Visit): void {
-  const isWet = terrain.isWater(x, y, z);
+  const wetness = wetnessAt(terrain, x, y, z);
+  const canBreathe = !isOverHead(terrain, x, y, z);
   const offer: Visit = (kind, tx, ty, tz, cost) => {
     if (cost >= IMPOSSIBLE) return;
+    // Nobody dives: under the roof of a flooded cave there is no way up
+    if (canBreathe && isOverHead(terrain, tx, ty, tz)) return;
     const total = cost + terrain.presence(tx, ty, tz);
     if (total < IMPOSSIBLE) visit(kind, tx, ty, tz, total);
   };
   for (const [dx, dz] of SIDES) {
-    offer('walk', x + dx, y, z + dz, walk(terrain, x, y, z, dx, dz, isWet));
-    offer('climb', x + dx, y + 1, z + dz, climb(terrain, x, y, z, dx, dz, isWet));
-    drop(terrain, x, y, z, dx, dz, isWet, offer);
+    offer('walk', x + dx, y, z + dz, walk(terrain, x, y, z, dx, dz, wetness));
+    offer('climb', x + dx, y + 1, z + dz, climb(terrain, x, y, z, dx, dz, wetness));
+    drop(terrain, x, y, z, dx, dz, wetness, offer);
   }
-  for (const [dx, dz] of CORNERS) offer('diagonal', x + dx, y, z + dz, diagonal(terrain, x, y, z, dx, dz, isWet));
-  offer('sink', x, y - 1, z, sink(terrain, x, y, z, isWet));
-  if (isWet && terrain.isWater(x, y + 1, z)) offer('rise', x, y + 1, z, terrain.isOpen(x, y + 2, z) ? SWIM : IMPOSSIBLE);
-  else offer('tower', x, y + 1, z, tower(terrain, x, y, z, isWet));
+  for (const [dx, dz] of CORNERS) offer('diagonal', x + dx, y, z + dz, diagonal(terrain, x, y, z, dx, dz, wetness));
+  offer('sink', x, y - 1, z, sink(terrain, x, y, z, wetness));
+  // Through the ceiling too: water does not go up, so the head comes out into a hole with air
+  if (wetness > 0 && terrain.isWater(x, y + 1, z)) offer('rise', x, y + 1, z, SWIM + terrain.clearing(x, y + 2, z, wetness, true));
+  else offer('tower', x, y + 1, z, tower(terrain, x, y, z, wetness));
   if (terrain.isLadder(x, y, z)) scale(terrain, x, y, z, offer);
   for (const to of terrain.leapsFrom(x, y, z)) {
     const canLand = terrain.isGround(to.x, to.y - 1, to.z) && terrain.isOpen(to.x, to.y, to.z) && terrain.isOpen(to.x, to.y + 1, to.z);
@@ -77,7 +83,7 @@ export function cellsToClear({ kind, from, to }: Move): Vec3[] {
     case 'climb': return [from.offset(0, 2, 0), to.offset(0, 1, 0), to];
     case 'drop': return [1, 0, -1].map(up => new Vec3(to.x, from.y + up, to.z));
     case 'sink': return [to];
-    case 'tower': return [from.offset(0, 2, 0)];
+    case 'tower': case 'rise': return [from.offset(0, 2, 0)];
     default: return [];
   }
 }
@@ -93,14 +99,25 @@ function standsOnBlock(terrain: Terrain, x: number, y: number, z: number): boole
   return !terrain.isWater(x, y - 1, z) && !terrain.isSlab(x, y - 1, z);
 }
 
+/** Still water. What runs down a step is only as deep as the step. */
+function isOverHead(terrain: Terrain, x: number, y: number, z: number): boolean {
+  return terrain.isWater(x, y, z) && terrain.isWater(x, y + 1, z) && terrain.at(x, y + 1, z)!.isStill;
+}
+
+/** How many times longer digging takes from there, or 0 when it is dry. */
+function wetnessAt(terrain: Terrain, x: number, y: number, z: number): number {
+  if (!terrain.isWater(x, y, z)) return 0;
+  return (isOverHead(terrain, x, y, z) ? DIG_FACTOR : 1) * (terrain.isGround(x, y - 1, z) ? 1 : DIG_FACTOR);
+}
+
 function wading(terrain: Terrain, x: number, y: number, z: number): number {
   if (!terrain.isWater(x, y, z)) return 0;
   return SWIM * (terrain.isWater(x, y + 1, z) ? SUBMERGED_FACTOR : 1) * (terrain.at(x, y, z)!.isStill ? 1 : CURRENT_FACTOR);
 }
 
-function walk(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, isWet: boolean): number {
+function walk(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, wetness: number): number {
   const [tx, tz] = [x + dx, z + dz];
-  const clearing = terrain.clearing(tx, y, tz, isWet) + terrain.clearing(tx, y + 1, tz, isWet, true);
+  const clearing = terrain.clearing(tx, y, tz, wetness) + terrain.clearing(tx, y + 1, tz, wetness, true);
   if (clearing >= IMPOSSIBLE) return IMPOSSIBLE;
   if (terrain.holds(tx, y - 1, tz)) {
     const swim = wading(terrain, tx, y, tz);
@@ -112,7 +129,7 @@ function walk(terrain: Terrain, x: number, y: number, z: number, dx: number, dz:
   return SNEAK + clearing + terrain.placing(tx, y - 1, tz);
 }
 
-function climb(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, isWet: boolean): number {
+function climb(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, wetness: number): number {
   const [tx, tz] = [x + dx, z + dz];
   // Not from half a block: the jump is too short
   if (terrain.isSlab(x, y - 1, z) && !terrain.isSlab(tx, y, tz)) return IMPOSSIBLE;
@@ -122,8 +139,8 @@ function climb(terrain: Terrain, x: number, y: number, z: number, dx: number, dz
     if (terrain.isWater(tx, y, tz) || !leansOnSomething(terrain, tx, y, tz, x, z)) return IMPOSSIBLE;
     cost += terrain.placing(tx, y, tz);
   }
-  return cost + terrain.clearing(x, y + 2, z, isWet)
-    + terrain.clearing(tx, y + 1, tz, isWet) + terrain.clearing(tx, y + 2, tz, isWet, true);
+  return cost + terrain.clearing(x, y + 2, z, wetness)
+    + terrain.clearing(tx, y + 1, tz, wetness) + terrain.clearing(tx, y + 2, tz, wetness, true);
 }
 
 function leansOnSomething(terrain: Terrain, x: number, y: number, z: number, ownX: number, ownZ: number): boolean {
@@ -131,9 +148,9 @@ function leansOnSomething(terrain: Terrain, x: number, y: number, z: number, own
     || SIDES.some(([dx, dz]) => (x + dx !== ownX || z + dz !== ownZ) && terrain.isGround(x + dx, y, z + dz));
 }
 
-function drop(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, isWet: boolean, offer: Visit): void {
+function drop(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, wetness: number, offer: Visit): void {
   const [tx, tz] = [x + dx, z + dz];
-  const clearing = terrain.clearing(tx, y - 1, tz, isWet) + terrain.clearing(tx, y, tz, isWet) + terrain.clearing(tx, y + 1, tz, isWet, true);
+  const clearing = terrain.clearing(tx, y - 1, tz, wetness) + terrain.clearing(tx, y, tz, wetness) + terrain.clearing(tx, y + 1, tz, wetness, true);
   if (clearing >= IMPOSSIBLE) return;
   for (let fall = 1; fall <= MAX_FALL; fall++) {
     const ty = y - fall;
@@ -145,7 +162,7 @@ function drop(terrain: Terrain, x: number, y: number, z: number, dx: number, dz:
   }
 }
 
-function diagonal(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, isWet: boolean): number {
+function diagonal(terrain: Terrain, x: number, y: number, z: number, dx: number, dz: number, wetness: number): number {
   const [tx, tz] = [x + dx, z + dz];
   if (!terrain.holds(tx, y - 1, tz)) return IMPOSSIBLE;
   for (const [cx, cz] of [[tx, tz], [x, tz], [tx, z]]) {
@@ -153,12 +170,12 @@ function diagonal(terrain: Terrain, x: number, y: number, z: number, dx: number,
     if (terrain.presence(cx, y, cz) >= IMPOSSIBLE || terrain.at(cx, y - 1, cz)?.isLava) return IMPOSSIBLE;
   }
   const swim = wading(terrain, tx, y, tz);
-  return (swim || (isWet ? SWIM : RUN)) * Math.SQRT2;
+  return (swim || (wetness > 0 ? SWIM : RUN)) * Math.SQRT2;
 }
 
-function sink(terrain: Terrain, x: number, y: number, z: number, isWet: boolean): number {
-  if (isWet || !terrain.isGround(x, y - 2, z)) return IMPOSSIBLE; // straight down only onto something it sees
-  return FALL_TICKS[1] + terrain.clearing(x, y - 1, z, isWet);
+function sink(terrain: Terrain, x: number, y: number, z: number, wetness: number): number {
+  if (wetness > 0 || !terrain.isGround(x, y - 2, z)) return IMPOSSIBLE; // straight down only onto something it sees
+  return FALL_TICKS[1] + terrain.clearing(x, y - 1, z, wetness);
 }
 
 /** All the way up a ladder and off it, over the block it hangs from: nobody stops half way. */
@@ -173,8 +190,8 @@ function scale(terrain: Terrain, x: number, y: number, z: number, offer: Visit):
   }
 }
 
-function tower(terrain: Terrain, x: number, y: number, z: number, isWet: boolean): number {
-  if (isWet || !standsOnBlock(terrain, x, y, z)) return IMPOSSIBLE;
+function tower(terrain: Terrain, x: number, y: number, z: number, wetness: number): number {
+  if (wetness > 0 || !standsOnBlock(terrain, x, y, z)) return IMPOSSIBLE;
   if (terrain.at(x, y + 3, z)?.falls && !terrain.isOpen(x, y + 2, z)) return IMPOSSIBLE;
-  return JUMP + JUMP_PENALTY + terrain.placing(x, y, z) + terrain.clearing(x, y + 2, z, isWet);
+  return JUMP + JUMP_PENALTY + terrain.placing(x, y, z) + terrain.clearing(x, y + 2, z, wetness);
 }

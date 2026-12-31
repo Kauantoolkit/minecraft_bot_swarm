@@ -375,10 +375,12 @@ export class Walker {
       if (feet.equals(from) && this.body.onGround) this.start(this.rules.leap(from, to));
       return;
     }
-    const isInPlace = this.body.onGround || this.isWet();
+    // Under water it digs standing whenever there is ground: floating takes five times as long
+    const isAfloat = this.isWet() && !terrain.isGround(feet.x, feet.y - 1, feet.z);
+    const isInPlace = this.body.onGround || isAfloat;
     const obstacle = feet.equals(from) && cellsToClear(move).find(({ x, y, z }) => !terrain.isOpen(x, y, z));
     if (obstacle) {
-      this.body.press({ ...REST, jump: this.isWet() });
+      this.body.press({ ...REST, jump: isAfloat });
       if (isInPlace) this.start(this.body.dig(obstacle));
       return;
     }

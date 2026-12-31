@@ -106,18 +106,20 @@ export class Terrain {
   /**
    * Ticks to make a cell passable: none when it already is. Never next to lava,
    * and next to water only for who is already wet, because then it is already in.
+   * `wetness` is 0 for who is dry, and otherwise how many times longer it takes from the water.
    */
-  clearing(x: number, y: number, z: number, isWet: boolean, withWhatFalls = false): number {
+  clearing(x: number, y: number, z: number, wetness: number, withWhatFalls = false): number {
     const matter = this.at(x, y, z);
     if (!matter || matter.isLava) return IMPOSSIBLE;
     if (matter.isOpen) return 0;
     if (matter.isFixture || !this.rules.mayBreak(x, y, z)) return IMPOSSIBLE;
+    const isWet = wetness > 0;
     if (this.letsLiquidIn(x, y + 1, z, isWet) || SIDES.some(([dx, dz]) => this.letsLiquidIn(x + dx, y, z + dz, isWet))) return IMPOSSIBLE;
     let ticks = this.digTicks(this.body.stateAt(x, y, z)!) + BREAK_PENALTY;
     if (withWhatFalls) {
       for (let up = y + 1; this.at(x, up, z)?.falls; up++) ticks += this.digTicks(this.body.stateAt(x, up, z)!) + BREAK_PENALTY;
     }
-    return ticks;
+    return ticks * Math.max(1, wetness);
   }
 
   private letsLiquidIn(x: number, y: number, z: number, isWet: boolean): boolean {

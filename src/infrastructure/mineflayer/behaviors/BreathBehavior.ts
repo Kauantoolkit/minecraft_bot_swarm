@@ -1,14 +1,21 @@
 import { Bot as MineflayerBot } from 'mineflayer';
 import { goals } from 'mineflayer-pathfinder';
+import { Vec3 } from 'vec3';
 import { createMovements } from '../physics/PhysicsPatch';
 import { isInDeepWater, runtimeOf } from './navigation';
 
-/** Out of 20. At this point there are still about 6 seconds of air left. */
-const LOW_AIR = 8;
+/** Out of 20, with some 10 seconds left: getting out may take digging, which is slow under water. */
+const LOW_AIR = 14;
+/** Whoever works in the moat goes under all the time, and is always near the edge. */
+const LOW_AIR_IN_MOAT = 8;
 const SAFE_AIR = 16;
 const FULL_AIR = 20;
-const REPLAN_MS = 4_000;
+/** Where an entity keeps its air, in ticks, and how many of them make one of the 20. */
+const AIR_KEY = 1;
+const TICKS_PER_AIR = 15;
 const EYE_HEIGHT = 1.62;
+const WATERY = /^(water|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant)$/;
+const AROUND_HEAD = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].map(([x, y, z]) => new Vec3(x, y, z));
 
 /**
  * Keeps the bot at the surface of deep water while it thinks or waits. Left
@@ -46,13 +53,38 @@ export function isHeadUnderWater(mfBot: MineflayerBot): boolean {
   return eyes.y - Math.floor(eyes.y) < depth;
 }
 
+/** Wherever the head is out of the water, also in a hole it digs into the ceiling of a flooded cave. */
+class GoalBreathe extends goals.Goal {
+  constructor(private readonly mfBot: MineflayerBot) { super(); }
+
+  heuristic(): number { return 0; }
+
+  isEnd({ x, y, z }: { x: number; y: number; z: number }): boolean {
+    const head = new Vec3(x, y + 1, z);
+    if (this.isWater(head)) return false;
+    // Still rock: it only holds air if no water runs into it
+    return this.mfBot.blockAt(head, false)?.boundingBox === 'empty' || !AROUND_HEAD.some(side => this.isWater(head.plus(side)));
+  }
+
+  private isWater(cell: Vec3): boolean {
+    const block = this.mfBot.blockAt(cell, false);
+    return !block || WATERY.test(block.name) || String(block.getProperties().waterlogged) === 'true';
+  }
+}
+
 /**
  * Brings the bot up for air before it drowns, whatever it is doing. While it
  * lasts, tasks and combat keep their hands off the controls.
  */
 export function watchBreath(mfBot: MineflayerBot): void {
   const runtime = runtimeOf(mfBot);
-  let replanAt = 0;
+  // Not oxygenLevel: the library fills that in with the air of whoever is around
+  let air = FULL_AIR;
+  mfBot._client.on('entity_metadata', ({ entityId, metadata }: { entityId: number; metadata: Array<{ key: number; value: unknown }> }) => {
+    if (entityId !== mfBot.entity?.id) return;
+    const own = metadata.find(({ key }) => key === AIR_KEY);
+    if (own) air = Math.round(Number(own.value) / TICKS_PER_AIR);
+  });
 
   const finish = (): void => {
     runtime.surfacing = false;
@@ -61,21 +93,14 @@ export function watchBreath(mfBot: MineflayerBot): void {
   };
 
   const swimToAir = (): void => {
-    replanAt = Date.now() + REPLAN_MS;
-    // Straight up works in open water; under a ceiling it has to find the way out
-    const air = mfBot.findBlock({
-      matching: b => b.name === 'air' || b.name === 'cave_air',
-      maxDistance: 24,
-    });
-    if (!air) return;
     mfBot.pathfinder.setMovements(createMovements(mfBot));
-    mfBot.pathfinder.setGoal(new goals.GoalNear(air.position.x, air.position.y, air.position.z, 1));
+    mfBot.pathfinder.setGoal(new GoalBreathe(mfBot));
   };
 
   // A new body has all its air, but the server never says so. Going up for air on dry
   // land, a bot that had drowned would neither fight nor run until the next swim
   mfBot.on('spawn', () => {
-    mfBot.oxygenLevel = FULL_AIR;
+    air = FULL_AIR;
     if (runtime.surfacing) finish();
   });
 
@@ -84,18 +109,16 @@ export function watchBreath(mfBot: MineflayerBot): void {
       runtime.surfacing = false;
       return;
     }
-    const air = mfBot.oxygenLevel ?? 20;
     const submerged = isHeadUnderWater(mfBot);
 
     if (!runtime.surfacing) {
-      if (!submerged || air > LOW_AIR) return;
+      if (!submerged || air > (runtime.workingInMoat ? LOW_AIR_IN_MOAT : LOW_AIR)) return;
       console.log(`[Breath] ${mfBot.username}: out of air, going up`);
       runtime.surfacing = true;
-      mfBot.pathfinder.setGoal(null);
-      replanAt = Date.now() + REPLAN_MS;
+      swimToAir();
     }
     if (!submerged && air >= SAFE_AIR) return finish();
-    if (submerged && Date.now() > replanAt) swimToAir();
+    if (submerged && !mfBot.pathfinder.goal) swimToAir();
     if (!mfBot.pathfinder.isMoving()) mfBot.setControlState('jump', true);
   });
 }
